@@ -87,6 +87,48 @@ def configurar_volume_audio():
         return jsonify(volume=volume_audio)
 
 
+# Velocidade opcional das resoluções; sem ajuste, preserva a velocidade original de cada fluxo.
+ARQUIVO_VELOCIDADE = os.environ.get("ARQUIVO_VELOCIDADE_AUDIO", os.path.join(os.path.dirname(os.path.abspath(__file__)), "velocidade_audio.json"))
+velocidade_configurada = None
+
+def velocidade_valida(v):
+    return type(v) in (int, float) and 0.25 <= v <= 2.0
+
+try:
+    with open(ARQUIVO_VELOCIDADE, encoding="utf-8") as f:
+        v = json_volume.load(f)["velocidade"]
+        if velocidade_valida(v):
+            velocidade_configurada = float(v)
+except (OSError, ValueError, KeyError, TypeError):
+    pass
+
+def velocidade_efetiva(padrao):
+    with lock:
+        return padrao if velocidade_configurada is None else velocidade_configurada
+
+@app.route("/api/config-velocidade", methods=["GET", "POST"])
+def configurar_velocidade_audio():
+    global velocidade_configurada
+    with lock:
+        if request.method == "POST":
+            dados = request.get_json(silent=True)
+            if not isinstance(dados, dict) or "velocidade" not in dados:
+                return jsonify(erro="Configuração inválida."), 400
+            v = dados["velocidade"]
+            if v is not None and not velocidade_valida(v):
+                return jsonify(erro="Velocidade deve estar entre 0,25 e 2,00."), 400
+            try:
+                temporario = ARQUIVO_VELOCIDADE + ".tmp"
+                with open(temporario, "w", encoding="utf-8") as f:
+                    json_volume.dump({"velocidade": v}, f)
+                os.replace(temporario, ARQUIVO_VELOCIDADE)
+            except OSError:
+                app.logger.exception("Falha ao salvar velocidade")
+                return jsonify(erro="Não foi possível salvar a configuração."), 500
+            velocidade_configurada = v
+        return jsonify(velocidade=velocidade_configurada)
+
+
 ultimo_sinal_esp = 0.0
 esp_ws = None
 download_audio_atual = None
@@ -868,6 +910,39 @@ salvarVolumeGeracao.onclick = async () => {
     finally { volumeGeracao.disabled = salvarVolumeGeracao.disabled = false; }
 };
 carregarVolumeGeracao();
+        </script>
+
+        <div class="status-card" id="painelVelocidadeIA" style="text-align:left;border:2px solid #58a6ff;background:#161b22;">
+            <h2 style="margin-top:0;font-size:18px;">⏩ VELOCIDADE DAS RESOLUÇÕES DA IA</h2>
+            <label for="velocidadeGeracao">Velocidade: <strong id="velocidadeGeracaoValor">—</strong></label>
+            <input id="velocidadeGeracao" type="range" min="0.25" max="2" step="0.05" value="0.6" disabled style="width:100%;margin:15px 0;accent-color:#58a6ff;height:26px;">
+            <button id="salvarVelocidade" disabled style="background:#238636;color:white;width:100%;">SALVAR VELOCIDADE</button>
+            <button id="restaurarVelocidade" disabled style="background:#30363d;color:white;width:100%;margin-top:8px;">RESTAURAR PADRÃO ORIGINAL</button>
+            <div id="velocidadeStatus" class="detalhe" role="status">Carregando configuração...</div>
+            <p style="font-size:13px;color:#c9d1d9;margin-bottom:0;">Aplica-se somente às novas narrações de resoluções. Menus e gabaritos mantêm a velocidade original.</p>
+        </div>
+        <script>
+        (() => {
+            const slider = document.getElementById("velocidadeGeracao"), valor = document.getElementById("velocidadeGeracaoValor"), salvar = document.getElementById("salvarVelocidade"), restaurar = document.getElementById("restaurarVelocidade"), status = document.getElementById("velocidadeStatus");
+            const formato = v => Number(v).toFixed(2).replace(".", ",") + "x";
+            function mostrar(d) {
+                slider.value = d.velocidade ?? 0.6;
+                valor.textContent = d.velocidade === null ? "Padrão original" : formato(d.velocidade);
+                status.textContent = d.velocidade === null ? "Padrão original das resoluções: 0,6x." : "Velocidade salva: " + formato(d.velocidade);
+            }
+            function bloquear(v) { slider.disabled = salvar.disabled = restaurar.disabled = v; }
+            slider.oninput = () => { valor.textContent = formato(slider.value); status.textContent = "Alteração ainda não salva."; };
+            async function gravar(v) {
+                bloquear(true);
+                try {
+                    const r = await fetch("/api/config-velocidade", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({velocidade:v})});
+                    const d = await r.json(); if (!r.ok) throw new Error(d.erro || "Falha ao salvar"); mostrar(d);
+                } catch(e) { status.textContent = e.message; } finally { bloquear(false); }
+            }
+            salvar.onclick = () => gravar(Number(slider.value));
+            restaurar.onclick = () => gravar(null);
+            (async () => { try { const r = await fetch("/api/config-velocidade", {cache:"no-store"}); if (!r.ok) throw new Error("Falha ao consultar velocidade"); mostrar(await r.json()); bloquear(false); } catch(e) { status.textContent = e.message; } })();
+        })();
         </script>
 
         <div class="audio-card">
@@ -3143,10 +3218,12 @@ def dividir_texto_tts(texto):
     return partes
 
 
-def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None):
+def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_final=None, velocidade_menu=1.0):
     import tempfile
     import wave
-    partes = dividir_texto_tts(texto)
+    partes = [(parte, velocidade) for parte in dividir_texto_tts(texto)]
+    if texto_menu_final:
+        partes.extend((parte, velocidade_menu) for parte in dividir_texto_tts(texto_menu_final))
     if not partes:
         raise ValueError("Narração vazia")
     filtro = filtro_volume_audio()
@@ -3154,13 +3231,13 @@ def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None):
         with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
             with wave.open(destino, "wb") as final:
                 final.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-                for indice, parte in enumerate(partes, 1):
+                for indice, (parte, velocidade_trecho) in enumerate(partes, 1):
                     if progresso:
                         progresso(indice, len(partes))
                     mp3 = os.path.join(pasta, "parte.mp3")
                     wav = os.path.join(pasta, "parte.wav")
                     fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
-                        voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade)
+                        voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade_trecho)
                     fala.stream_to_file(mp3)
                     subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn", "-af", filtro,
                         "-acodec", "pcm_s16le", "-ar", "8000", "-ac", "1", wav],
@@ -3173,7 +3250,7 @@ def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None):
         raise
 
 
-def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0):
+def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0, resolucao=False, texto_menu_final=None, velocidade_menu=1.0):
     global esp_ws, aguardando_resposta_menu
     with lock:
         geracao_inicio = reset_geracao
@@ -3202,7 +3279,8 @@ def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0):
 
         def progresso(indice, total):
             adicionar_log_esp32("INFO", f"Criando áudio da IA: parte {indice}/{total}.")
-        gerar_wav_tts(texto, caminho_wav, velocidade, progresso)
+        gerar_wav_tts(texto, caminho_wav, velocidade_efetiva(velocidade) if resolucao else velocidade, progresso,
+                      preparar_texto_para_tts(texto_menu_final) if texto_menu_final else None, velocidade_menu)
 
         tamanho_wav = os.path.getsize(caminho_wav)
 
@@ -3216,12 +3294,12 @@ def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0):
                 "criado": time.time(),
                 "menu": bool(menu),
                 "tipo_galeria": (
-                    "resolucao" if float(velocidade) < 0.99
+                    "resolucao" if resolucao
                     else ("menu" if menu else "ia")
                 ),
                 "titulo_galeria": (
                     "Resolução de exercício"
-                    if float(velocidade) < 0.99
+                    if resolucao
                     else ("Menu da foto" if menu else "Resposta da IA")
                 ),
                 "tentativas_recuperacao": 0
@@ -3904,6 +3982,7 @@ def obter_resolucao_compartilhada(nome, numero, imagem_url, arquivo_base_id, ind
 
 
 def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
+    velocidade = velocidade_efetiva(0.6)
     # Geração exclusiva da galeria; não envia comandos à ESP32.
     import tempfile
     import wave
@@ -3925,7 +4004,7 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
                     wav = os.path.join(pasta, "parte.wav")
                     try:
                         fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
-                            voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=0.6)
+                            voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade)
                         fala.stream_to_file(mp3)
                     except Exception as erro:
                         raise RuntimeError(f"API de áudio, parte {indice}/{len(partes)}: {type(erro).__name__} (HTTP {getattr(erro, 'status_code', None) or 'indisponível'})") from erro
@@ -4629,7 +4708,7 @@ def websocket_esp32(ws):
                         velocidade_audio = 1.0 if eh_objetiva else 0.6
                         adicionar_log_esp32(
                             "INFO",
-                            f"Exercício {numero}: {'OBJETIVA' if eh_objetiva else 'ESCRITA'}; áudio {velocidade_audio}x."
+                            f"Exercício {numero}: {'OBJETIVA' if eh_objetiva else 'ESCRITA'}; áudio {velocidade_efetiva(velocidade_audio) if not eh_objetiva else velocidade_audio}x."
                         )
 
                         conteudo_ia = [
@@ -4713,7 +4792,13 @@ def websocket_esp32(ws):
                                            + texto_menu_exercicios(opcoes_exercicios, incluir_gabarito=permite_gabarito, atual=indice_opcao))
                         # Todo áudio de exercício já termina com o menu da mesma foto.
                         # Um clique repete; os demais são anunciados na ordem dinâmica.
-                        audio_gerado = criar_e_enviar_audio_ia(texto_final, menu=True, velocidade=velocidade_audio)
+                        if eh_objetiva:
+                            audio_gerado = criar_e_enviar_audio_ia(texto_final, menu=True, velocidade=velocidade_audio)
+                        else:
+                            texto_resolucao = abertura_audio + "Resolução. " + resolucao
+                            menu_final = "Agora você pode escolher novamente. " + texto_menu_exercicios(opcoes_exercicios, incluir_gabarito=permite_gabarito, atual=indice_opcao)
+                            audio_gerado = criar_e_enviar_audio_ia(texto_resolucao, menu=True, velocidade=velocidade_audio,
+                                resolucao=True, texto_menu_final=menu_final, velocidade_menu=velocidade_audio)
                         if audio_gerado:
                             with lock:
                                 global indice_audio_atual, id_audio_atual
