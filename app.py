@@ -3046,6 +3046,53 @@ def preparar_texto_para_tts(texto):
     return texto
 
 
+def dividir_texto_tts(texto):
+    # Limite conservador por chamada, inclusive para caracteres UTF-8.
+    partes = []
+    restante = texto.strip()
+    while restante:
+        limite = min(len(restante), 1800)
+        while len(restante[:limite].encode("utf-8")) > 1800:
+            limite -= 1
+        if limite < len(restante):
+            corte = max(restante.rfind(" ", 0, limite + 1), restante.rfind("\n", 0, limite + 1))
+            if corte > 0:
+                limite = corte
+        partes.append(restante[:limite].strip())
+        restante = restante[limite:].lstrip()
+    return partes
+
+
+def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None):
+    import tempfile
+    import wave
+    partes = dividir_texto_tts(texto)
+    if not partes:
+        raise ValueError("Narração vazia")
+    filtro = filtro_volume_audio()
+    try:
+        with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
+            with wave.open(destino, "wb") as final:
+                final.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                for indice, parte in enumerate(partes, 1):
+                    if progresso:
+                        progresso(indice, len(partes))
+                    mp3 = os.path.join(pasta, "parte.mp3")
+                    wav = os.path.join(pasta, "parte.wav")
+                    fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
+                        voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade)
+                    fala.stream_to_file(mp3)
+                    subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn", "-af", filtro,
+                        "-acodec", "pcm_s16le", "-ar", "8000", "-ac", "1", wav],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=True)
+                    with wave.open(wav, "rb") as trecho:
+                        final.writeframes(trecho.readframes(trecho.getnframes()))
+    except Exception:
+        if os.path.exists(destino):
+            os.remove(destino)
+        raise
+
+
 def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0):
     global esp_ws, aguardando_resposta_menu
     with lock:
@@ -3073,48 +3120,9 @@ def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0):
         atualizar_status_ia("CRIANDO_AUDIO", "🟠 CRIANDO ÁUDIO...", "A resposta da IA está pronta. Agora estou transformando o texto em voz.")
         adicionar_log_esp32("INFO", "Criando voz da resposta da IA...")
 
-        resposta_audio = openai_client.audio.speech.create(
-            model=OPENAI_TTS_MODEL,
-            voice=OPENAI_TTS_VOICE,
-            input=texto,
-            response_format="mp3",
-            speed=velocidade
-        )
-
-        resposta_audio.stream_to_file(caminho_mp3)
-
-        print(">>> IA TTS: MP3 CRIADO:", caminho_mp3, "<<<", flush=True)
-
-        comando_ffmpeg = [
-            FFMPEG,
-            "-y",
-            "-i", caminho_mp3,
-            "-vn",
-            "-af", filtro_volume_audio(),
-            "-acodec", "pcm_s16le",
-            "-ar", "8000",
-            "-ac", "1",
-            caminho_wav
-        ]
-
-        resultado = subprocess.run(
-            comando_ffmpeg,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=60
-        )
-
-        try:
-            os.remove(caminho_mp3)
-        except Exception:
-            pass
-
-        if resultado.returncode != 0 or not os.path.exists(caminho_wav):
-            erro_ffmpeg = resultado.stderr.decode("utf-8", errors="ignore")
-            print(">>> IA TTS: ERRO FFMPEG <<<", flush=True)
-            print(erro_ffmpeg, flush=True)
-            adicionar_log_esp32("ERRO", "Falha convertendo voz da IA para WAV.")
-            return False
+        def progresso(indice, total):
+            adicionar_log_esp32("INFO", f"Criando áudio da IA: parte {indice}/{total}.")
+        gerar_wav_tts(texto, caminho_wav, velocidade, progresso)
 
         tamanho_wav = os.path.getsize(caminho_wav)
 
@@ -3236,9 +3244,9 @@ os.makedirs(PASTA_TREINAMENTO, exist_ok=True)
 ARQUIVO_EXEMPLOS = os.path.join(PASTA_TREINAMENTO, "exemplos_aprovados.json")
 exemplos_lock = threading.RLock()
 
-PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, no formato de prova discursiva completa com detalhamento intermediário, adequada para copiar no caderno. Não imponha porcentagem de redução nem limite de linhas. Priorize a demonstração matemática sobre a brevidade. Mostre a fórmula geral antes da substituição, os dados substituídos, as etapas essenciais e o resultado. Elimine apenas repetições e aritmética trivial. Em derivadas, mostre a expressão a derivar, a aplicação da regra e o resultado; preserve etapas intermediárias nas regras do produto, quociente e cadeia. Em integrais, mostre a substituição no integrando, expansão e simplificação relevantes, separação de termos e extração de constantes quando aplicáveis, primitiva, substituição explícita dos limites superior e inferior e simplificação final. Não salte diretamente da integral ao resultado. Integrais identicamente nulas podem ser concluídas após demonstrar o integrando nulo. Em equações, preserve os isolamentos relevantes; em Física, mantenha unidades e conversões pertinentes. Para função potencial, identifique componentes, integre com função arbitrária, derive explicitamente em y e z quando aplicável, iguale às componentes restantes, mostre os cancelamentos relevantes, isole e integre as derivadas das funções arbitrárias e substitua cada função encontrada e conclua, justificando conservatividade quando solicitada. Para rotacional e divergente mostre fórmulas e derivadas individuais, com títulos próprios. Preserve parametrizações completas, escrevendo coordenadas individuais e seus diferenciais, orientação, limites, condições de aplicação dos teoremas e justificativas não triviais. Para cada trecho integrado, mostre a substituição na fórmula, desenvolvimento do integrando, primitiva, avaliação dos limites e contribuição. Mostre a soma das contribuições antes de simplificar. Use explicações curtas, sem repetir em palavras o que já está demonstrado nas fórmulas. Adapte ao exercício; não invente dados. Não refaça outros subitens desnecessariamente, mas justifique os resultados usados. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Esta regra e o padrão intermediário prevalecem sobre exemplos antigos e material de referência quanto ao nível de detalhe. Termine com Resultado final em linha própria e a expressão conclusiva. Retorne somente a resolução.'
+PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título. Retorne somente a resolução.'
 
-EXEMPLO_APROVADO = 'EXEMPLO DE ESTILO INTERMEDIÁRIO (não copie valores):\nPasso Integração em x\n∂φ/∂x = 2xy+z²\nφ = ∫(2xy+z²) dx\nφ = x²y+xz²+g(y,z)\nPasso Integração em y\n∂φ/∂y = x²+∂g/∂y = x²+2yz\n∂g/∂y = 2yz\ng(y,z) = ∫(2yz) dy\ng(y,z) = 2z∫y dy\ng(y,z) = y²z+h(z)\nφ = x²y+xz²+y²z+h(z)\nPasso Verificação em z\n∂φ/∂z = 2xz+y²+h′(z) = 2xz+y²\nh′(z) = 0\nh(z) = C\nEscrever: Como ∇φ = F, o campo é conservativo.\nResultado final\nφ = x²y+xz²+y²z+C'
+EXEMPLO_APROVADO = 'EXEMPLO DE ESTILO INTERMEDIÁRIO (não copie valores):\nPasso Integração em x\n∂φ/∂x = 2xy+z²\nφ = ∫(2xy+z²) dx = x²y+xz²+g(y,z)\nPasso Integração em y\n∂φ/∂y = x²+∂g/∂y = x²+2yz\n∂g/∂y = 2yz\ng(y,z) = ∫2yz dy = y²z+h(z)\nPasso Verificação em z\nφ = x²y+xz²+y²z+h(z)\n∂φ/∂z = 2xz+y²+h′(z) = 2xz+y²\nh′(z) = 0 ⇒ h(z) = C\nEscrever: Como ∇φ = F, o campo é conservativo.\nResultado final\nφ = x²y+xz²+y²z+C'
 
 def carregar_exemplos_aprovados():
     with exemplos_lock:
@@ -3259,7 +3267,7 @@ def contexto_exemplos():
                       "\nErro a evitar: " + ex.get('erro', '')[:1200])
     return "\n\n".join(blocos)
 
-REGRA_COMPLETUDE_CURVAS = '\nREGRA DE COMPLETUDE GEOMÉTRICA (OBRIGATÓRIA): em integrais de linha sobre fronteira\nfechada, identifique TODOS os trechos da fronteira, incluindo segmentos verticais\nou horizontais implícitos nos limites da região. Determine os vértices/pontos de\ninterseção e a orientação solicitada. Para cada trecho, escreva ponto inicial,\nponto final e parametrização; confira que o fim de um coincide com o início do\nseguinte e que o último termina no início do primeiro. Só depois integre e some\nTODAS as contribuições. Não considere uma curva fechada se houver lacuna.\nExemplo geométrico (não copie os valores para outros problemas): para\n0 ≤ x ≤ 1 e 0 ≤ y ≤ x², a fronteira possui TRÊS partes: y=0 de (0,0) a (1,0),\nx=1 de (1,0) a (1,1), e y=x² de (1,1) a (0,0), nesta ordem anti-horária.\nSe uma parte estiver ausente, a resposta está INCOMPLETA: corrija antes de\nentregar, mesmo que as integrais já feitas estejam certas. Em outros exercícios,\nreconstrua a geometria a partir da foto, sem assumir três trechos.\nEm itens isolados, faça todos os cálculos auxiliares necessários, mas não\nresolva separadamente outros subitens. Não presuma que itens anteriores foram feitos.\n'
+REGRA_COMPLETUDE_CURVAS = '\nREGRA DE COMPLETUDE GEOMÉTRICA (OBRIGATÓRIA): identifique todos os trechos da fronteira fechada, inclusive segmentos implícitos. Determine extremos e orientação; apresente-os uma única vez, preferencialmente nos títulos dos trechos. Confira internamente a continuidade e o fechamento, sem narrar essa conferência, salvo se solicitada. Preserve parametrizações, diferenciais, limites e todas as contribuições. Exemplo: para 0 ≤ x ≤ 1 e 0 ≤ y ≤ x², a fronteira anti-horária possui y=0 de (0,0) a (1,0), x=1 de (1,0) a (1,1), y=x² de (1,1) a (0,0). Não copie valores nem presuma três trechos em outros exercícios. Corrija trechos ausentes antes de entregar. Faça os cálculos auxiliares necessários sem resolver separadamente outros subitens.\n'
 
 def garantir_titulo_resultado_final(resolucao):
     """Garante um único marcador audível antes da última expressão conclusiva."""
@@ -3310,7 +3318,7 @@ def resolver_texto_aprovado(numero, imagem_url, arquivo_base_id=None):
         input=[{'role':'user','content':[
             {'type':'input_text','text':(
                 'Revise esta resolução comparando-a à FOTO ORIGINAL. ' + REGRA_COMPLETUDE_CURVAS + ' Corrija erros matemáticos, '
-                'sinais, limites e resultados. Complete todas as etapas matemáticas relevantes ausentes, especialmente substituições, desenvolvimento do integrando, primitivas, avaliação explícita dos limites, diferenciais e isolamentos. Preserve o detalhamento intermediário; não encurte cálculos corretos que demonstram o raciocínio. Elimine somente repetições e aritmética trivial. '
+                'sinais, limites e resultados. Complete somente etapas essenciais ausentes. Preserve fórmulas, substituições, parametrizações, diferenciais, primitivas e avaliação dos limites. Agrupe aritmética simples e cancelamentos; retire explicações que repetem fórmulas e resultados duplicados. Não expanda uma resolução correta apenas para detalhar operações evidentes. A revisão deve respeitar o padrão intermediário objetivo. '
                 'Não use LaTeX ou comandos como frac, partial, nabla; somente texto Unicode legível. '
                 'Preserve o método mais simples e a notação legível. '
                 'Se não puder conferir a matemática, responda somente REVISAO_INSEGURA. '
@@ -3333,7 +3341,7 @@ def narrar_texto_aprovado(escrita):
     # As quebras são enumeradas para reduzir a chance de a IA pular a locução de transição.
     linhas_escritas = [linha.strip() for linha in escrita.splitlines() if linha.strip()]
     escrita_para_narrar = "\n".join(
-        f"LINHA {indice}: {linha}" for indice, linha in enumerate(linhas_escritas, 1)
+        f"LINHA {indice}: {_formatar_integral_interna(linha, modo='voz')}" for indice, linha in enumerate(linhas_escritas, 1)
     )
     terceira = openai_client.responses.create(model=OPENAI_MODEL,
         input=[{'role':'user','content':[{'type':'input_text','text':(
@@ -3364,6 +3372,7 @@ def narrar_texto_aprovado(escrita):
             'subscrito xis; Rₓ = érre maiúsculo subscrito xis; Rᵧ = érre maiúsculo '
             'subscrito ípsilon; R_z = érre maiúsculo subscrito zê; X = xis maiúsculo; '
             'x = xis. Para ∇ diga sinal de gradiente. '
+            'Leia integrais definidas como integral de limite inferior até limite superior, preservando ambos; nunca fale INT ou chaves da marcação interna. '
             'Não acrescente explicações, justificativas, contas nem palavras introdutórias. '
             'Leia todos os termos e sinais de cada linha, inclusive zeros e cancelamentos. Nunca resuma. '
             'Não diga Pula linha nem Próxima linha. Sem Markdown ou LaTeX. '
@@ -3599,6 +3608,21 @@ def _partes_matematicas(linha):
     return partes
 
 
+def _formatar_integral_interna(linha, modo='visual'):
+    partes = []
+    for tipo, valor in _partes_matematicas(linha):
+        if tipo == 'texto':
+            partes.append(valor)
+        else:
+            inferior, superior = valor
+            if modo == 'voz':
+                partes.append('integral de ' + inferior + ' até ' + superior + ' ' if inferior or superior else 'integral ')
+            else:
+                limites = [v.translate(str.maketrans({'²': '^2', '³': '^3', '−': '-'})) for v in (inferior, superior)]
+                partes.append(r'$\int_{' + limites[0] + '}^{' + limites[1] + '}$')
+    return ''.join(partes)
+
+
 def _svg_resolucao(titulo, conteudo):
     """SVG com limites de integração posicionados em cima e embaixo."""
     largura, margem, passo = 1200, 55, 44
@@ -3742,7 +3766,7 @@ def _latex_para_imagem(escrita, titulo, destino):
                     pos += .85
                 else:
                     caixa = dict(boxstyle='square,pad=0.25', facecolor='white', edgecolor='#17233a') if em_final else None
-                    texto = '$' + conteudo + '$' if tipo == 'math' and not fallback else conteudo
+                    texto = ('$' + conteudo + '$' if tipo == 'math' and not fallback and 'INT{' not in conteudo else _formatar_integral_interna(conteudo))
                     fig.text(.055, 1-pos/altura, texto, fontsize=16 if tipo == 'math' else 14, va='top', color='#111827', fontfamily='DejaVu Sans', bbox=caixa)
                     pos += .65
             fig.savefig(temporario, format='png', dpi=110, facecolor='white', transparent=False)
@@ -3806,8 +3830,7 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
     texto = preparar_texto_para_tts(narrar_texto_aprovado(escrita))
     if not texto.strip():
         raise ValueError("Narração vazia")
-    partes = textwrap.wrap(texto, width=1800, break_long_words=True,
-                          break_on_hyphens=False, replace_whitespace=False)
+    partes = dividir_texto_tts(texto)
     audio_id = uuid.uuid4().hex[:12]
     caminho_wav = os.path.join(AUDIO_DIR, audio_id + ".wav")
     filtro = filtro_volume_audio()
@@ -4783,9 +4806,12 @@ def treinador_audio():
         return jsonify({'erro':'Texto vazio ou muito longo (máximo 18 mil caracteres).'}), 400
     try:
         # Prévia separada: não entra na galeria de áudio nem envia via WebSocket.
-        fala=openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,voice=OPENAI_TTS_VOICE,input=texto,response_format='mp3')
+        import tempfile
         from io import BytesIO
-        resultado = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-af", filtro_volume_audio(), "-f", "mp3", "pipe:1"], input=fala.content, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True)
+        with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
+            wav = os.path.join(pasta, "previa.wav")
+            gerar_wav_tts(texto, wav)
+            resultado = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", wav, "-f", "mp3", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=True)
         return send_file(BytesIO(resultado.stdout),mimetype='audio/mpeg',download_name='previa_treinador.mp3')
     except Exception as erro:
         app.logger.exception('Erro no TTS de treinamento')
