@@ -3509,6 +3509,7 @@ def narrar_texto_aprovado(escrita):
             'diga exatamente Linha de baixo. Inclusive antes de um novo título ou resultado. '
             'Fale os títulos Rotacional e Divergente quando aparecerem. '
             'Nas linhas iniciadas por Escrever:, pronuncie Escrever, faça uma pequena pausa e leia integralmente a explicação. Não pronuncie dois pontos nem acrescente parênteses ao marcador. Nessas linhas, Escrever substitui Linha de baixo, inclusive quando não forem a primeira linha. Nas demais linhas mantenha as regras anteriores. '
+            'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Nas explicações em linguagem natural, mantenha as vírgulas gramaticais como pausas, mas pronuncie as vírgulas das expressões matemáticas nelas contidas. Não fale vírgulas acrescentadas apenas para cadência da narração. '
             'Leia todos os sinais: + como sinal mais, − ou - como sinal menos, '
             '= como sinal de igual, × como sinal de multiplicação vetorial quando aplicável, '
             '· como sinal de multiplicação escalar quando aplicável e ÷ como sinal de divisão. '
