@@ -3291,25 +3291,27 @@ def garantir_titulo_resultado_final(resolucao):
     return "\n".join(linhas + ["", "Resultado final", ultima]).strip()
 
 
+REGRA_LEGIBILIDADE = 'É proibido presumir, completar ou deduzir qualquer número, coeficiente, sinal, expoente, variável, argumento, limite, unidade ou dado matemático, inclusive em figuras, tabelas e alternativas. Palavras comuns podem ser interpretadas pelo contexto somente se o sentido for inequívoco. Qualquer dúvida ou corte em dado essencial torna o item ilegível. '
+
 def resolver_texto_aprovado(numero, imagem_url, arquivo_base_id=None):
     """Fluxo único para laboratório e exercícios escritos enviados pela ESP32."""
     conteudo = [{'type': 'input_text', 'text': (
         f'Leia a imagem e resolva SOMENTE o exercício {numero}.\n' +
-        PADRAO_RESOLUCAO + '\n\n' + REGRA_COMPLETUDE_CURVAS + '\n\n' + contexto_exemplos())}]
+        REGRA_LEGIBILIDADE + 'Se houver dúvida de leitura, retorne somente REVISAO_INSEGURA. ' + PADRAO_RESOLUCAO + '\n\n' + REGRA_COMPLETUDE_CURVAS + '\n\n' + contexto_exemplos())}]
     if arquivo_base_id:
         conteudo.append({'type':'input_file','file_id':arquivo_base_id})
     conteudo.append({'type':'input_image','image_url':imagem_url})
     primeira = openai_client.responses.create(model=OPENAI_MODEL,
         input=[{'role':'user','content':conteudo}])
     escrita = (primeira.output_text or '').strip()
-    if not escrita:
-        raise ValueError('A IA não produziu a resolução escrita.')
+    if not escrita or 'REVISAO_INSEGURA' in escrita.upper():
+        raise ValueError('REVISAO_INSEGURA')
 
     # Revisão com acesso à foto original: verifica também cortes indevidos de cálculos.
     segunda = openai_client.responses.create(model=OPENAI_MODEL,
         input=[{'role':'user','content':[
             {'type':'input_text','text':(
-                'Revise esta resolução comparando-a à FOTO ORIGINAL. ' + REGRA_COMPLETUDE_CURVAS + ' Corrija erros matemáticos, '
+                f'Revise somente o exercício {numero} comparando-o à FOTO ORIGINAL. ' + REGRA_LEGIBILIDADE + 'Se houver dúvida de leitura ou divergência nos dados transcritos, responda somente REVISAO_INSEGURA. ' + REGRA_COMPLETUDE_CURVAS + ' Corrija erros matemáticos, '
                 'sinais, limites e resultados. Complete somente etapas essenciais ausentes. Preserve o formato compacto, eliminando repetições e agrupando operações elementares sem ocultar justificativas necessárias. '
                 'Não use LaTeX ou comandos como frac, partial, nabla; somente texto Unicode legível. '
                 'Preserve o método mais simples e a notação legível. '
@@ -3320,7 +3322,7 @@ def resolver_texto_aprovado(numero, imagem_url, arquivo_base_id=None):
             {'type':'input_image','image_url':imagem_url}
         ]}])
     escrita = (segunda.output_text or '').strip()
-    if not escrita or escrita == 'REVISAO_INSEGURA':
+    if not escrita or 'REVISAO_INSEGURA' in escrita.upper():
         raise ValueError('REVISAO_INSEGURA')
 
     escrita = garantir_titulo_resultado_final(escrita)
@@ -3425,7 +3427,8 @@ def analisar_foto_nova_com_ia(caminho, nome, manual=False):
                             "Responda EXATAMENTE neste formato, sem introdução e sem markdown:\\n"
                             "EXERCICIO <numero real>: <enunciado completo>\\n"
                             "EXERCICIO <numero real>: <enunciado completo>\\n"
-                            "Não invente exercício ilegível."
+                            "Não invente exercício ilegível. " + REGRA_LEGIBILIDADE +
+                            "Omita completamente itens duvidosos, inclusive subitens dependentes de dados comuns ilegíveis. Se nenhum passar, retorne somente NENHUM."
                         )
                     },
                     {
@@ -3451,6 +3454,24 @@ def analisar_foto_nova_com_ia(caminho, nome, manual=False):
             for numero, enunciado in encontrados
             if enunciado.strip()
         ]
+
+        # Segunda leitura independente antes de anunciar qualquer opção.
+        if exercicios:
+            candidatos = json_volume.dumps(exercicios, ensure_ascii=False)
+            auditoria = openai_client.responses.create(model=OPENAI_MODEL, input=[{
+                "role": "user", "content": [
+                    {"type": "input_text", "text": (
+                        "Audite cada candidato contra a foto original, sem resolver. " + REGRA_LEGIBILIDADE +
+                        "Confira todos os dados e a numeração real, inclusive enunciado comum e alternativas. "
+                        "Aprove somente candidatos completos e inequivocamente legíveis, sem divergências na transcrição. "
+                        "Retorne somente uma linha APROVADO <numero> por candidato aprovado, ou NENHUM. "
+                        "Não aprove por plausibilidade. Candidatos: " + candidatos)},
+                    {"type": "input_image", "image_url": "data:image/jpeg;base64," + imagem_b64, "detail": "high"}
+                ]}])
+            aprovados = {n.upper() for n in re.findall(r"(?im)^\s*APROVADO[ \t]+([A-Za-z0-9._-]+)[ \t]*$", auditoria.output_text or "")}
+            anteriores = len(exercicios)
+            exercicios = [e for e in exercicios if e["numero"].upper() in aprovados]
+            adicionar_log_esp32("INFO", f"Legibilidade: {len(exercicios)} aprovado(s), {anteriores-len(exercicios)} excluído(s) na segunda leitura.")
 
         if not exercicios:
             with lock:
@@ -3484,6 +3505,7 @@ def analisar_foto_nova_com_ia(caminho, nome, manual=False):
                     {"type": "input_text", "text": (
                         "Confira na FOTO ORIGINAL se TODOS os exercícios identificados são questões "
                         "de múltipla escolha com alternativas para marcar (A/B/C/D/E ou similares). "
+                        "Considere somente estes itens aprovados: " + ", ".join(e["numero"] for e in exercicios) + ". "
                         "Responda EXATAMENTE SIM se todos forem de múltipla escolha; "
                         "caso haja alguma questão discursiva, cálculo sem alternativas ou dúvida, responda NAO."
                     )},
@@ -4409,7 +4431,7 @@ def websocket_esp32(ws):
                             pedido = (
                                 "Confira a FOTO ORIGINAL e resolva TODAS as questões objetivas "
                                 "da lista de números: " + ", ".join(numeros) + ". "
-                                "Leia os enunciados e alternativas completos. Não adivinhe. "
+                                "Leia os enunciados e alternativas completos. Não adivinhe. " + REGRA_LEGIBILIDADE +
                                 "Retorne UMA LINHA por questão, na mesma ordem, SOMENTE neste formato: "
                                 "EXERCICIO <numero>: LETRA <A/B/C/D/E> ou EXERCICIO <numero>: ILEGIVEL. "
                                 "Use ILEGIVEL se não puder determinar a alternativa com segurança. "
