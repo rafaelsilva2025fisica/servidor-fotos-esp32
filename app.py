@@ -276,7 +276,7 @@ def pagina():
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-<title>ESP32 Rafael V1 - Controle de volume</title>
+<title>Painel de controle</title>
 
 <style>
 
@@ -744,16 +744,6 @@ audio {
 
     <div class="card">
 
-        <h1>ESP32 Rafael V1</h1>
-        <p style="color:#58a6ff;font-size:12px;">Versão: volume destacado + áudio sob demanda</p>
-        <p><a href="/treinador" style="color:#58a6ff;font-weight:bold">🧪 Laboratório de treinamento da IA — enviar exercício e testar narração</a></p>
-
-        <div class="subtitulo">
-            Servidor de áudio ESP32
-        </div>
-
-
-
         <div class="ia-status-card">
             <div class="ia-status-topo">🤖 STATUS DA IA</div>
             <div id="sistemaOcupacao" style="font-size:18px; font-weight:bold; margin-bottom:10px;">🟢 SISTEMA LIVRE</div>
@@ -866,6 +856,8 @@ carregarVolumeGeracao();
             </div>
 
         </div>
+
+        <p style="margin:24px 0 0;text-align:center;font-size:13px;"><a href="/treinador" style="color:#8b949e;">🧪 Laboratório de treinamento da IA</a></p>
 
     </div>
 
