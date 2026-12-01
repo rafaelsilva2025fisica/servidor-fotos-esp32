@@ -101,6 +101,8 @@ arquivos_sd = {}
 # =========================================================
 exercicios_atuais = []
 aguardando_resposta_menu = False
+menu_audio_ativo = None
+escolhas_recebidas = {}
 foto_sessao_atual = None
 nome_foto_sessao_atual = None
 quantidade_exercicios_sessao = 0
@@ -229,8 +231,10 @@ ESTADOS_ESP_COM_TIMEOUT = {"REENVIANDO_AUDIO", "AGUARDANDO_AUDIO", "AGUARDANDO_R
 ESTADOS_ERRO_COM_TIMEOUT = {"ERRO", "ERRO_AUDIO"}
 TIMEOUT_ESTADO_ERRO = 30
 TIMEOUT_ESTADO_ESP = 180  # segundos
+TIMEOUT_MENU_ESP = 900  # download, reprodução e reconexão
 
 def vigiar_estado_esp():
+    global aguardando_resposta_menu
     while True:
         time.sleep(10)
         try:
@@ -238,7 +242,8 @@ def vigiar_estado_esp():
                 estado = str(status_ia.get("estado", "")).upper().strip()
                 inicio = float(status_ia.get("inicio", time.time()))
             limite = (TIMEOUT_ESTADO_ERRO if estado in ESTADOS_ERRO_COM_TIMEOUT
-                      else TIMEOUT_ESTADO_ESP if estado in ESTADOS_ESP_COM_TIMEOUT else None)
+                      else TIMEOUT_MENU_ESP if estado in ESTADOS_ESP_COM_TIMEOUT and aguardando_resposta_menu
+                       else TIMEOUT_ESTADO_ESP if estado in ESTADOS_ESP_COM_TIMEOUT else None)
             if limite is not None and time.time() - inicio > limite:
                 # Revalida o estado sob o lock para nao encerrar uma operacao nova.
                 with lock:
@@ -246,7 +251,6 @@ def vigiar_estado_esp():
                                     float(status_ia.get("inicio", 0)) == inicio)
                     if ainda_antigo:
                         # Evita aceitar cliques de um menu expirado.
-                        global aguardando_resposta_menu
                         aguardando_resposta_menu = False
                 if ainda_antigo:
                     adicionar_log_esp32("AVISO", f"Estado {estado} expirou apos {limite}s; liberando sistema.")
@@ -2789,6 +2793,8 @@ def audio_download_erro(audio_id):
         if eh_menu:
             with lock:
                 aguardando_resposta_menu = True
+                global menu_audio_ativo
+                menu_audio_ativo = audio_id
 
         adicionar_log_esp32(
             "INFO",
@@ -3013,9 +3019,11 @@ def reenviar_audio_da_sessao(audio_id):
     if not dados or not os.path.isfile(dados.get("arquivo", "")) or socket is None:
         return False
     try:
-        socket.send("NOVO_AUDIO_MENU|" + audio_id)
         with lock:
+            global menu_audio_ativo
+            menu_audio_ativo = audio_id
             aguardando_resposta_menu = True
+        socket.send("NOVO_AUDIO_MENU|" + audio_id)
         atualizar_status_ia("AUDIO_ENVIADO", "📤 REPETINDO EXERCÍCIO", "Reutilizando WAV anterior da sessão.")
         adicionar_log_esp32("OK", f"Reutilizando WAV {audio_id}; sem IA nem TTS.")
         return True
@@ -3142,6 +3150,11 @@ def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0):
                 return False
         comando = ("NOVO_AUDIO_MENU|" if menu else "NOVO_AUDIO|") + audio_id
         print(f">>> WS PARA ESP32: {comando} <<<", flush=True)
+        if menu:
+            with lock:
+                global menu_audio_ativo
+                menu_audio_ativo = audio_id
+                aguardando_resposta_menu = True
         socket_atual.send(comando)
 
         print("================================", flush=True)
@@ -3484,6 +3497,9 @@ def analisar_foto_nova_com_ia(caminho, nome, manual=False):
         with lock:
             # A transcrição serve apenas para contar/montar o menu.
             # A resolução usará novamente a FOTO ORIGINAL.
+            global menu_audio_ativo, aguardando_resposta_menu
+            menu_audio_ativo = None
+            aguardando_resposta_menu = False
             exercicios_atuais = exercicios
             audios_exercicios_sessao.clear()
             indice_audio_atual = 0
@@ -4262,7 +4278,41 @@ def websocket_esp32(ws):
                 continue
 
             # ESCOLHA DE EXERCICIO PELOS CLIQUES
-            elif mensagem.startswith("CLIQUES|"):
+            elif mensagem.startswith(("CLIQUES|", "ESCOLHA_CONFIRMADA|")):
+                if mensagem.startswith("ESCOLHA_CONFIRMADA|"):
+                    partes_escolha = mensagem.split("|")
+                    if len(partes_escolha) != 4 or not partes_escolha[2].isdigit() or not partes_escolha[3]:
+                        adicionar_log_esp32("ERRO", "Pacote de escolha inválido.")
+                        continue
+                    _, audio_id, numero_cliques, token = partes_escolha
+                    chave = (audio_id, token)
+                    with lock:
+                        duplicado = chave in escolhas_recebidas
+                        dados = audios.get(audio_id)
+                        valido = bool(dados and not dados.get("cancelado_reset"))
+                        menu_valido = valido and audio_id == menu_audio_ativo and aguardando_resposta_menu
+                        if not duplicado:
+                            escolhas_recebidas[chave] = time.time()
+                            if len(escolhas_recebidas) > 2000:
+                                escolhas_recebidas.pop(next(iter(escolhas_recebidas)))
+                            if valido:
+                                dados["reproduzido"] = True
+                                dados["reproduzido_em"] = time.time()
+                    try:
+                        ws.send("ACK_ESCOLHA|" + token)
+                    except Exception as erro:
+                        adicionar_log_esp32("AVISO", f"ACK falhou; ESP32 poderá repetir: {erro}")
+                    if duplicado:
+                        adicionar_log_esp32("INFO", "Escolha repetida; ACK reenviado sem executar novamente.")
+                        continue
+                    adicionar_log_esp32("OK", f"Registro após reconexão: áudio {audio_id} reproduzido; janela de 15 s encerrada; {numero_cliques} clique(s) salvo(s) no SD.")
+                    if not menu_valido:
+                        if valido and not dados.get("menu"):
+                            atualizar_status_ia("AGUARDANDO", "⚪ IA AGUARDANDO", "Áudio reproduzido. Aguardando nova foto.")
+                        else:
+                            adicionar_log_esp32("AVISO", "Escolha recebida, mas menu não está ativo ou expirou.")
+                        continue
+                    mensagem = "CLIQUES|" + numero_cliques
                 partes = mensagem.split("|", 1)
                 try:
                     quantidade = int(partes[1]) if len(partes) == 2 else 0
