@@ -780,15 +780,9 @@ audio {
                 🔊 GALERIA DE ÁUDIOS
             </button>
 
-            <div id="mensagemCamera">
-                Câmera pronta para comando.
-            </div>
-            <div id="mensagemUploadEsp" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
-                Arquivos serão salvos em /downloads no cartão SD.
-            </div>
-            <div id="mensagemMaterialBase" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
-                Nenhum material-base ativo.
-            </div>
+            <div id="mensagemCamera" hidden style="display:none;"></div>
+            <div id="mensagemUploadEsp" hidden style="display:none;"></div>
+            <div id="mensagemMaterialBase" hidden style="display:none;"></div>
         </div>
 
         <div class="ia-status-card">
