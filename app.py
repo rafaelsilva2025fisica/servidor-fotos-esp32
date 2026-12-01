@@ -89,6 +89,7 @@ def configurar_volume_audio():
 
 ultimo_sinal_esp = 0.0
 esp_ws = None
+download_audio_atual = None
 audios = {}
 reset_geracao = 0  # invalida trabalhos de audio iniciados antes do reset
 reset_pendente = False  # reenviar na proxima conexao da placa
@@ -772,6 +773,33 @@ audio {
             </div>
 
         </div>
+
+        <div class="status-card" style="text-align:left;" id="painelDownloadAudio">
+            <h2 style="margin:0 0 12px;font-size:18px;">⬇️ DOWNLOAD DE ÁUDIO — ESP32</h2>
+            <div id="downloadAudioEstado" role="status">Aguardando download...</div>
+            <progress id="downloadAudioBarra" max="100" value="0" style="width:100%;height:22px;accent-color:#58a6ff;margin:10px 0;"></progress>
+            <strong id="downloadAudioPercentual">0%</strong>
+            <div id="downloadAudioDetalhe" class="detalhe">Nenhum download monitorado.</div>
+            <div class="detalhe">Estimativa dos blocos HTTP atendidos; conclusão confirmada pela ESP32.</div>
+        </div>
+        <script>
+        async function atualizarDownloadAudio() {
+            try {
+                const r = await fetch("/api/progresso-download-audio", {cache:"no-store"});
+                if (!r.ok) throw new Error("Falha na consulta");
+                const d = await r.json();
+                const estados = {aguardando:"Aguardando download...", baixando:"Baixando áudio...", confirmando:"100% solicitado — aguardando confirmação da ESP32", confirmado:"Áudio recebido — confirmado pela ESP32", interrompido:"Transferência sem avanço ou com falha — aguardando retomada"};
+                document.getElementById("downloadAudioEstado").textContent = estados[d.estado] || d.estado;
+                document.getElementById("downloadAudioBarra").value = d.porcentagem || 0;
+                document.getElementById("downloadAudioPercentual").textContent = (d.porcentagem || 0) + "%";
+                document.getElementById("downloadAudioDetalhe").textContent = d.total ?
+                    (d.bytes / 1048576).toFixed(2) + " / " + (d.total / 1048576).toFixed(2) + " MiB | " +
+                    (d.velocidade / 1024).toFixed(1) + " KiB/s (estimativa) | " + d.segundos + " s | Retomadas: " + d.retomadas : "Nenhum download monitorado.";
+            } catch(e) { document.getElementById("downloadAudioEstado").textContent = "Não foi possível consultar o progresso."; }
+        }
+        atualizarDownloadAudio();
+        setInterval(atualizarDownloadAudio, 1000);
+        </script>
 
         <div class="status-card" id="painelVolumeIA" style="text-align:left;border:2px solid #58a6ff;background:#161b22;">
             <h2 style="margin-top:0;font-size:18px;">🔊 CONTROLE DE VOLUME DOS ÁUDIOS DA IA</h2>
@@ -2657,6 +2685,64 @@ def status_arquivo_esp(arquivo_id):
 # DOWNLOAD DO WAV
 # =========================================================
 
+def registrar_progresso_download(audio_id, dados, resposta, tamanho):
+    global download_audio_atual
+    if request.method != "GET" or resposta.status_code not in (200, 206) or tamanho <= 0:
+        return
+    if resposta.status_code == 206:
+        try:
+            unidade, faixa = resposta.headers["Content-Range"].split(" ", 1)
+            limites, total = faixa.split("/")
+            inicio, fim = map(int, limites.split("-"))
+            if unidade != "bytes" or int(total) != tamanho or not 0 <= inicio <= fim < tamanho:
+                return
+        except (KeyError, ValueError):
+            return
+    else:
+        inicio, fim = 0, tamanho - 1
+    agora = time.monotonic()
+    with lock:
+        if audios.get(audio_id) is not dados or dados.get("cancelado_reset"):
+            return
+        p = dados.get("progresso_download")
+        if p is None or p["total"] != tamanho or dados.get("recebido"):
+            p = {"total": tamanho, "faixas": [], "inicio": agora, "ultimo": agora,
+                 "bytes": 0, "retomadas": 0, "fim": None, "falha": False}
+            dados["progresso_download"] = p
+        elif agora - p["ultimo"] >= 30 or p["falha"]:
+            p["retomadas"] += 1
+        p["falha"] = False
+        p["ultimo"] = agora
+        faixas = []
+        for a, b in sorted(p["faixas"] + [(inicio, fim)]):
+            if faixas and a <= faixas[-1][1] + 1:
+                faixas[-1] = (faixas[-1][0], max(b, faixas[-1][1]))
+            else:
+                faixas.append((a, b))
+        p["faixas"] = faixas
+        p["bytes"] = sum(b - a + 1 for a, b in faixas)
+        download_audio_atual = audio_id
+
+
+@app.route("/api/progresso-download-audio")
+def api_progresso_download_audio():
+    with lock:
+        dados = audios.get(download_audio_atual)
+        if not dados or dados.get("cancelado_reset") or not dados.get("progresso_download"):
+            return jsonify(estado="aguardando")
+        p = dados["progresso_download"]
+        agora = time.monotonic()
+        confirmado = bool(dados.get("recebido"))
+        decorrido = max(0, (p["fim"] or agora) - p["inicio"])
+        enviados = p["total"] if confirmado else p["bytes"]
+        estado = ("confirmado" if confirmado else "interrompido" if p["falha"] or agora - p["ultimo"] >= 30
+                  else "confirmando" if enviados == p["total"] else "baixando")
+        return jsonify(estado=estado, audio_id=download_audio_atual, bytes=enviados,
+                       total=p["total"], porcentagem=round(100 * enviados / p["total"], 1),
+                       velocidade=p["bytes"] / max(1, p["ultimo"] - p["inicio"]),
+                       segundos=int(decorrido), retomadas=p["retomadas"])
+
+
 @app.route("/audio/<audio_id>", methods=["GET"])
 def baixar_audio(audio_id):
 
@@ -2702,6 +2788,7 @@ def baixar_audio(audio_id):
     )
     resposta.headers["Accept-Ranges"] = "bytes"
     resposta.headers["Cache-Control"] = "no-store"
+    registrar_progresso_download(audio_id, dados, resposta, tamanho)
     return resposta
 
 
@@ -2728,6 +2815,9 @@ def audio_download_erro(audio_id):
             tentativas = int(dados.get("tentativas_recuperacao", 0)) + 1
             dados["tentativas_recuperacao"] = tentativas
             dados["recebido"] = False
+            if dados.get("progresso_download"):
+                dados["progresso_download"]["falha"] = True
+                dados["progresso_download"]["fim"] = None
 
     if dados is None or dados.get("cancelado_reset"):
         adicionar_log_esp32("AVISO", f"Recuperacao ignorada: audio antigo/inexistente {audio_id}.")
@@ -4250,6 +4340,8 @@ def websocket_esp32(ws):
                         if audio_id in audios:
 
                             audios[audio_id]["recebido"] = True
+                            if audios[audio_id].get("progresso_download"):
+                                audios[audio_id]["progresso_download"]["fim"] = time.monotonic()
                             audios[audio_id]["tentativas_recuperacao"] = 0
 
                     print(
