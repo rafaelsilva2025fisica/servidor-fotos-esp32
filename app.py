@@ -416,18 +416,20 @@ audio {
 
 
 .camera-actions {
-    position: fixed;
-    right: 24px;
-    top: 35px;
-    width: 190px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 18px;
 }
 
 .camera-actions button {
     width: 100%;
-    padding: 15px 18px;
+    padding: 12px 8px;
+    font-size: 13px;
+}
+
+.camera-actions > div {
+    grid-column: 1 / -1;
 }
 
 #tirarFoto {
@@ -465,11 +467,9 @@ audio {
     line-height: 1.4;
 }
 
-@media (max-width: 1150px) {
+@media (max-width: 420px) {
     .camera-actions {
-        position: static;
-        width: 100%;
-        margin-top: 18px;
+        grid-template-columns: 1fr;
     }
 }
 
@@ -744,6 +744,53 @@ audio {
 
     <div class="card">
 
+        <div class="camera-actions">
+            <button id="tirarFoto">
+                📷 TIRAR FOTO
+            </button>
+
+            <input id="fotoManualInput" type="file" accept="image/*" style="display:none;">
+            <button id="enviarFotoIA" style="background:#238636;color:white;">
+                📤 ENVIAR FOTO PARA IA
+            </button>
+
+            <button id="galeria">
+                🖼️ GALERIA
+            </button>
+            <button id="abrirResolucoes" style="background:#0e7490;color:white;">📐 GALERIA DE RESOLUÇÕES</button>
+
+            <button id="resetLimpo">
+                🧹 RESET LIMPO
+            </button>
+
+            <input id="arquivoEsp" type="file" style="display:none;">
+            <button id="uploadEsp">
+                📁 UPLOAD PARA ESP32
+            </button>
+
+
+
+            <input id="materialBaseInput" type="file" accept=".pdf,.txt,.md,.doc,.docx" style="display:none;">
+            <button id="uploadMaterialBase">
+                📚 GALERIA DE MATERIAIS
+            </button>
+
+
+            <button id="audiosGaleria">
+                🔊 GALERIA DE ÁUDIOS
+            </button>
+
+            <div id="mensagemCamera">
+                Câmera pronta para comando.
+            </div>
+            <div id="mensagemUploadEsp" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
+                Arquivos serão salvos em /downloads no cartão SD.
+            </div>
+            <div id="mensagemMaterialBase" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
+                Nenhum material-base ativo.
+            </div>
+        </div>
+
         <div class="ia-status-card">
             <div class="ia-status-topo">🤖 STATUS DA IA</div>
             <div id="sistemaOcupacao" style="font-size:18px; font-weight:bold; margin-bottom:10px;">🟢 SISTEMA LIVRE</div>
@@ -862,50 +909,7 @@ carregarVolumeGeracao();
     </div>
 
 
-    <div class="camera-actions">
-        <button id="tirarFoto">
-            📷 TIRAR FOTO
-        </button>
 
-        <input id="fotoManualInput" type="file" accept="image/*" style="display:none;">
-        <button id="enviarFotoIA" style="background:#238636;color:white;">
-            📤 ENVIAR FOTO PARA IA
-        </button>
-
-        <button id="galeria">
-            🖼️ GALERIA
-        </button>
-        <button id="abrirResolucoes" style="background:#0e7490;color:white;">📐 GALERIA DE RESOLUÇÕES</button>
-
-        <button id="resetLimpo">
-            🧹 RESET LIMPO
-        </button>
-
-        <input id="arquivoEsp" type="file" style="display:none;">
-        <button id="uploadEsp">
-            📁 UPLOAD PARA ESP32
-        </button>
-
-        <div id="mensagemUploadEsp" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
-            Arquivos serão salvos em /downloads no cartão SD.
-        </div>
-
-        <input id="materialBaseInput" type="file" accept=".pdf,.txt,.md,.doc,.docx" style="display:none;">
-        <button id="uploadMaterialBase">
-            📚 GALERIA DE MATERIAIS
-        </button>
-        <div id="mensagemMaterialBase" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
-            Nenhum material-base ativo.
-        </div>
-
-        <button id="audiosGaleria">
-            🔊 GALERIA DE ÁUDIOS
-        </button>
-
-        <div id="mensagemCamera">
-            Câmera pronta para comando.
-        </div>
-    </div>
 
 </div>
 
