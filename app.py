@@ -3218,6 +3218,21 @@ def dividir_texto_tts(texto):
     return partes
 
 
+def inserir_pausas_passos(texto):
+    import re
+    # Reconhece o anuncio falado mesmo quando a IA omite os marcadores.
+    numeros = r"(?:\d+|zero|um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|primeiro|segundo|terceiro|quarto|quinto|sexto|sétimo|oitavo|nono|décimo)"
+    padrao = r"(?i)\bpasso\s+" + numeros + r"\b"
+    def ajustar(m):
+        numero = m.group(0)
+        titulo = m.group(1).strip(" \t:.,;—–-…")
+        titulo = re.sub(r'\[PAUSA_PASSO(?:_NUMERO|_TITULO)?\]', '', titulo, flags=re.I).strip(" \t:.,;—–-…")
+        cabecalho = re.match(padrao, numero).group(0)
+        return cabecalho + '... [PAUSA_PASSO_NUMERO] ' + (titulo + '... [PAUSA_PASSO_TITULO] ' if titulo else '')
+    # Linha de baixo / Escrever delimitam o titulo conforme o protocolo de narracao.
+    return re.sub(padrao + r'([^\n]*?)(?=\b(?:linha de baixo|escrever|passo\s+' + numeros + r')\b|\n|$)', ajustar, texto)
+
+
 def dividir_narracao_com_pausas(texto):
     import re
     partes = []
@@ -3228,7 +3243,7 @@ def dividir_narracao_com_pausas(texto):
         elif marcador in ('[PAUSA_PASSO_TITULO]', '[PAUSA_PASSO]'):
             partes.append(2)
         else:
-            partes.extend(dividir_texto_tts(bloco))
+            partes.extend(dividir_texto_tts(bloco.rstrip().rstrip(".…")))
     return partes
 
 
@@ -3573,7 +3588,7 @@ def narrar_texto_aprovado(escrita):
         raise ValueError('A IA não produziu o texto para áudio.')
     import re
     narracao = re.sub(r'VIRGULA_ORIGINAL', 'vírgula', narracao, flags=re.I)
-    return narracao
+    return inserir_pausas_passos(narracao)
 
 
 def executar_resolucao_padronizada(numero, imagem_url, arquivo_base_id=None):
