@@ -3187,10 +3187,32 @@ def reenviar_audio_da_sessao(audio_id):
         return False
 
 
+def pronunciar_setas(texto):
+    """Converte apenas setas explícitas, sem modificar vetores ou prosa."""
+    import re
+    mapa = {
+        '→': 'seta pra direita', '⇒': 'seta dupla pra direita',
+        '←': 'seta pra esquerda', '⇐': 'seta dupla pra esquerda',
+        '↔': 'seta pros dois lados', '⇔': 'seta dupla pros dois lados',
+        r'\rightarrow': 'seta pra direita', r'\to': 'seta pra direita',
+        r'\Rightarrow': 'seta dupla pra direita', r'\implies': 'seta dupla pra direita',
+        r'\leftarrow': 'seta pra esquerda', r'\Leftarrow': 'seta dupla pra esquerda',
+        r'\leftrightarrow': 'seta pros dois lados', r'\Leftrightarrow': 'seta dupla pros dois lados',
+        r'\iff': 'seta dupla pros dois lados',
+        r'\longrightarrow': 'seta pra direita', r'\Longrightarrow': 'seta dupla pra direita',
+        r'\longleftarrow': 'seta pra esquerda', r'\Longleftarrow': 'seta dupla pra esquerda',
+        r'\longleftrightarrow': 'seta pros dois lados', r'\Longleftrightarrow': 'seta dupla pros dois lados',
+        '->': 'seta pra direita', '=>': 'seta dupla pra direita', '<-': 'seta pra esquerda',
+        '<=>': 'seta dupla pros dois lados', '<->': 'seta pros dois lados',
+    }
+    padrao = '|'.join(re.escape(k) + (r'(?![A-Za-z])' if k.startswith('\\') else '') for k in sorted(mapa, key=len, reverse=True))
+    return re.sub(padrao, lambda m: ' ' + mapa[m.group()] + ' ', str(texto or ''))
+
+
 def preparar_texto_para_tts(texto):
     """Evita pronuncias ruins de diferenciais matematicos no TTS."""
     import re
-    texto = str(texto or "")
+    texto = pronunciar_setas(texto)
     # Dê di identifica o diferencial comum; dél fica reservado ao símbolo ∂.
     # Nao alterar a escrita matematica da resolucao, apenas o texto para voz.
     for variavel, falado in (("theta", "teta"), ("teta", "teta"), ("θ", "teta"),
@@ -3536,7 +3558,7 @@ def narrar_texto_aprovado(escrita):
     # As quebras são enumeradas para reduzir a chance de a IA pular a locução de transição.
     linhas_escritas = [linha.strip() for linha in escrita.splitlines() if linha.strip()]
     escrita_para_narrar = "\n".join(
-        f"LINHA {indice}: {_formatar_integral_interna(linha, modo='voz').replace(',', ' VIRGULA_ORIGINAL ')}" for indice, linha in enumerate(linhas_escritas, 1)
+        f"LINHA {indice}: {pronunciar_setas(_formatar_integral_interna(linha, modo='voz')).replace(',', ' VIRGULA_ORIGINAL ')}" for indice, linha in enumerate(linhas_escritas, 1)
     )
     terceira = openai_client.responses.create(model=OPENAI_MODEL,
         input=[{'role':'user','content':[{'type':'input_text','text':(
@@ -3547,6 +3569,7 @@ def narrar_texto_aprovado(escrita):
             'Fale os títulos Rotacional e Divergente quando aparecerem. Após anunciar o número de cada Passo, insira [PAUSA_PASSO_NUMERO], depois leia o título completo e insira [PAUSA_PASSO_TITULO] antes de continuar com os cálculos. Exemplo: Passo um [PAUSA_PASSO_NUMERO] Calcular o rotacional [PAUSA_PASSO_TITULO]. Se não houver título, insira somente [PAUSA_PASSO_NUMERO]. Não use esses marcadores em outras linhas nem os pronuncie. '
             'Nas linhas iniciadas por Escrever:, pronuncie Escrever, faça uma pequena pausa e leia integralmente a explicação. Não pronuncie dois pontos nem acrescente parênteses ao marcador. Nessas linhas, Escrever substitui Linha de baixo, inclusive quando não forem a primeira linha. Nas demais linhas mantenha as regras anteriores. '
             'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Pronuncie também cada vírgula escrita nas explicações em linguagem natural, inclusive quando separar ideias na mesma linha. A palavra vírgula é obrigatória para cada marcador VIRGULA_ORIGINAL recebido; nunca omita esse marcador nem o substitua por pausa. Não fale vírgulas acrescentadas apenas para cadência da narração. '
+            'Leia literalmente as descrições de setas já presentes: seta pra direita, seta dupla pra direita, seta pra esquerda, seta dupla pra esquerda, seta pros dois lados e seta dupla pros dois lados. Nunca substitua essas descrições por implica, implica em, equivale ou tende a. Preserve palavras comuns da explicação quando não representarem setas. '
             'Leia todos os sinais: + como sinal mais, − ou - como sinal menos, '
             '= como sinal de igual, × como sinal de multiplicação vetorial quando aplicável, '
             '· como sinal de multiplicação escalar quando aplicável e ÷ como sinal de divisão. '
@@ -3588,7 +3611,7 @@ def narrar_texto_aprovado(escrita):
         raise ValueError('A IA não produziu o texto para áudio.')
     import re
     narracao = re.sub(r'VIRGULA_ORIGINAL', 'vírgula', narracao, flags=re.I)
-    return inserir_pausas_passos(narracao)
+    return inserir_pausas_passos(pronunciar_setas(narracao))
 
 
 def executar_resolucao_padronizada(numero, imagem_url, arquivo_base_id=None):
