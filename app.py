@@ -3553,12 +3553,59 @@ def resolver_texto_aprovado(numero, imagem_url, arquivo_base_id=None):
     return escrita
 
 
+def marcar_pontuacao_narracao(linha):
+    import re
+    # O prefixo Escrever: e um comando de ditado, nao parte do conteudo.
+    prefixo = re.match(r'^Escrever\s*:', linha, flags=re.I)
+    inicio = linha[:prefixo.end()] if prefixo else ''
+    corpo = linha[len(inicio):]
+    mapa = {',': ' VIRGULA_ORIGINAL ', ';': ' PONTO_VIRGULA_ORIGINAL ', ':': ' DOIS_PONTOS_ORIGINAL '}
+    return inicio + re.sub(r'[,;:]', lambda m: mapa[m.group()], corpo)
+
+
+def restaurar_pontuacao_narracao(texto):
+    import re
+    mapa = {'VIRGULA_ORIGINAL': 'vírgula', 'PONTO_VIRGULA_ORIGINAL': 'ponto e vírgula', 'DOIS_PONTOS_ORIGINAL': 'dois pontos'}
+    return re.sub(r'PONTO_VIRGULA_ORIGINAL|DOIS_PONTOS_ORIGINAL|VIRGULA_ORIGINAL',
+                  lambda m: mapa[m.group().upper()], texto, flags=re.I)
+
+
+def numerar_passos_para_narracao(linhas):
+    import re
+    saida = []
+    numero = 0
+    for linha in linhas:
+        final = bool(re.match(r'^(?:Passo\s+\d+\s*[-–—:]?\s*)?Resultado final\s*:?$', linha, re.I))
+        etapa = final or bool(re.match(r'^(?:Passo\b|\d+[.)]\s|Rotacional\s*:?$|Divergente\s*:?$|Função potencial\s*:?$)', linha, re.I))
+        if etapa:
+            numero += 1
+            descricao = re.sub(r'^(?:Passo\s*(?:\d+)?\s*[-–—:]?\s*|\d+[.)]\s*)', '', linha, flags=re.I)
+            saida.append(f'ANUNCIO_ETAPA_{numero}_FIM ' + ('Resultado final' if final else descricao))
+        else:
+            saida.append(linha)
+    if saida and not numero:
+        saida.insert(0, 'ANUNCIO_ETAPA_1_FIM Desenvolvimento')
+        numero = 1
+    return saida, numero
+
+
+def restaurar_anuncios_passos(texto, total):
+    import re
+    padrao = r'ANUNCIO_ETAPA_(\d+)_FIM'
+    encontrados = [int(n) for n in re.findall(padrao, texto, flags=re.I)]
+    if encontrados != list(range(1, total + 1)):
+        raise ValueError('Narração não preservou todos os anúncios dos passos; tente gerar novamente.')
+    nomes = ['zero', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez']
+    return re.sub(padrao, lambda m: 'Passo ' + (nomes[int(m[1])] if int(m[1]) < len(nomes) else m[1]), texto, flags=re.I)
+
+
 def narrar_texto_aprovado(escrita):
     # A narração acompanha a resolução escrita, linha por linha, sem alterar a matemática.
     # As quebras são enumeradas para reduzir a chance de a IA pular a locução de transição.
     linhas_escritas = [linha.strip() for linha in escrita.splitlines() if linha.strip()]
+    linhas_escritas, total_passos = numerar_passos_para_narracao(linhas_escritas)
     escrita_para_narrar = "\n".join(
-        f"LINHA {indice}: {pronunciar_setas(_formatar_integral_interna(linha, modo='voz')).replace(',', ' VIRGULA_ORIGINAL ')}" for indice, linha in enumerate(linhas_escritas, 1)
+        f"LINHA {indice}: {marcar_pontuacao_narracao(pronunciar_setas(_formatar_integral_interna(linha, modo='voz')))}" for indice, linha in enumerate(linhas_escritas, 1)
     )
     terceira = openai_client.responses.create(model=OPENAI_MODEL,
         input=[{'role':'user','content':[{'type':'input_text','text':(
@@ -3566,9 +3613,10 @@ def narrar_texto_aprovado(escrita):
             'Cada LINHA numerada corresponde a uma linha visual da imagem. Não fale os números '
             'de identificação LINHA 1, LINHA 2 etc. Antes de CADA linha depois da primeira, '
             'diga exatamente Linha de baixo. Inclusive antes de um novo título ou resultado. '
-            'Fale os títulos Rotacional e Divergente quando aparecerem. Após anunciar o número de cada Passo, insira [PAUSA_PASSO_NUMERO], depois leia o título completo e insira [PAUSA_PASSO_TITULO] antes de continuar com os cálculos. Exemplo: Passo um [PAUSA_PASSO_NUMERO] Calcular o rotacional [PAUSA_PASSO_TITULO]. Se não houver título, insira somente [PAUSA_PASSO_NUMERO]. Não use esses marcadores em outras linhas nem os pronuncie. '
+            'Preserve literalmente cada token ANUNCIO_ETAPA_N_FIM recebido (N é o número original), exatamente uma vez e na ordem original. Não escreva Passo nem o número por extenso junto ao token: o código fará isso. Insira [PAUSA_PASSO_NUMERO] imediatamente depois do token e [PAUSA_PASSO_TITULO] depois do título. Fale os títulos Rotacional e Divergente quando aparecerem. Após anunciar o número de cada Passo, insira [PAUSA_PASSO_NUMERO], depois leia o título completo e insira [PAUSA_PASSO_TITULO] antes de continuar com os cálculos. Exemplo: Passo um [PAUSA_PASSO_NUMERO] Calcular o rotacional [PAUSA_PASSO_TITULO]. Se não houver título, insira somente [PAUSA_PASSO_NUMERO]. Não use esses marcadores em outras linhas nem os pronuncie. '
             'Nas linhas iniciadas por Escrever:, pronuncie Escrever, faça uma pequena pausa e leia integralmente a explicação. Não pronuncie dois pontos nem acrescente parênteses ao marcador. Nessas linhas, Escrever substitui Linha de baixo, inclusive quando não forem a primeira linha. Nas demais linhas mantenha as regras anteriores. '
-            'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Pronuncie também cada vírgula escrita nas explicações em linguagem natural, inclusive quando separar ideias na mesma linha. A palavra vírgula é obrigatória para cada marcador VIRGULA_ORIGINAL recebido; nunca omita esse marcador nem o substitua por pausa. Não fale vírgulas acrescentadas apenas para cadência da narração. '
+            'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Pronuncie também cada vírgula escrita nas explicações em linguagem natural, inclusive quando separar ideias na mesma linha. Preserve literalmente cada marcador VIRGULA_ORIGINAL recebido; nunca omita esse marcador nem o substitua por pausa. Não fale vírgulas acrescentadas apenas para cadência da narração. '
+            'Preserve obrigatoriamente cada marcador VIRGULA_ORIGINAL, PONTO_VIRGULA_ORIGINAL e DOIS_PONTOS_ORIGINAL literalmente, na posição original, sem traduzir, omitir ou duplicar. O código fará a pronúncia desses marcadores. Não confunda os dois pontos do identificador LINHA ou do comando Escrever com a pontuação do conteúdo. Não acrescente marcadores para pontuação de cadência. Exemplo: Para x=0 DOIS_PONTOS_ORIGINAL y=0 PONTO_VIRGULA_ORIGINAL x=2 deve conservar ambos os marcadores. ' 
             'Leia literalmente as descrições de setas já presentes: seta pra direita, seta dupla pra direita, seta pra esquerda, seta dupla pra esquerda, seta pros dois lados e seta dupla pros dois lados. Nunca substitua essas descrições por implica, implica em, equivale ou tende a. Preserve palavras comuns da explicação quando não representarem setas. '
             'Leia todos os sinais: + como sinal mais, − ou - como sinal menos, '
             '= como sinal de igual, × como sinal de multiplicação vetorial quando aplicável, '
@@ -3610,7 +3658,8 @@ def narrar_texto_aprovado(escrita):
     if not narracao:
         raise ValueError('A IA não produziu o texto para áudio.')
     import re
-    narracao = re.sub(r'VIRGULA_ORIGINAL', 'vírgula', narracao, flags=re.I)
+    narracao = restaurar_anuncios_passos(narracao, total_passos)
+    narracao = restaurar_pontuacao_narracao(narracao)
     return inserir_pausas_passos(pronunciar_setas(narracao))
 
 
