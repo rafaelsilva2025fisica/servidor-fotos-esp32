@@ -3218,10 +3218,25 @@ def dividir_texto_tts(texto):
     return partes
 
 
+def dividir_narracao_com_pausas(texto):
+    import re
+    partes = []
+    for bloco in re.split(r'(\[PAUSA_PASSO(?:_NUMERO|_TITULO)?\])', texto, flags=re.I):
+        marcador = bloco.upper()
+        if marcador == '[PAUSA_PASSO_NUMERO]':
+            partes.append(1)
+        elif marcador in ('[PAUSA_PASSO_TITULO]', '[PAUSA_PASSO]'):
+            partes.append(2)
+        else:
+            partes.extend(dividir_texto_tts(bloco))
+    return partes
+
+
+
 def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_final=None, velocidade_menu=1.0):
     import tempfile
     import wave
-    partes = [(parte, velocidade) for parte in dividir_texto_tts(texto)]
+    partes = [(parte, velocidade) for parte in dividir_narracao_com_pausas(texto)]
     if texto_menu_final:
         partes.extend((parte, velocidade_menu) for parte in dividir_texto_tts(texto_menu_final))
     if not partes:
@@ -3234,6 +3249,9 @@ def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_fin
                 for indice, (parte, velocidade_trecho) in enumerate(partes, 1):
                     if progresso:
                         progresso(indice, len(partes))
+                    if isinstance(parte, int):
+                        final.writeframes(b"\x00" * (16000 * parte))  # silencio PCM em segundos
+                        continue
                     mp3 = os.path.join(pasta, "parte.mp3")
                     wav = os.path.join(pasta, "parte.wav")
                     fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
@@ -3503,7 +3521,7 @@ def narrar_texto_aprovado(escrita):
     # As quebras são enumeradas para reduzir a chance de a IA pular a locução de transição.
     linhas_escritas = [linha.strip() for linha in escrita.splitlines() if linha.strip()]
     escrita_para_narrar = "\n".join(
-        f"LINHA {indice}: {_formatar_integral_interna(linha, modo='voz')}" for indice, linha in enumerate(linhas_escritas, 1)
+        f"LINHA {indice}: {_formatar_integral_interna(linha, modo='voz').replace(',', ' VIRGULA_ORIGINAL ')}" for indice, linha in enumerate(linhas_escritas, 1)
     )
     terceira = openai_client.responses.create(model=OPENAI_MODEL,
         input=[{'role':'user','content':[{'type':'input_text','text':(
@@ -3511,9 +3529,9 @@ def narrar_texto_aprovado(escrita):
             'Cada LINHA numerada corresponde a uma linha visual da imagem. Não fale os números '
             'de identificação LINHA 1, LINHA 2 etc. Antes de CADA linha depois da primeira, '
             'diga exatamente Linha de baixo. Inclusive antes de um novo título ou resultado. '
-            'Fale os títulos Rotacional e Divergente quando aparecerem. '
+            'Fale os títulos Rotacional e Divergente quando aparecerem. Após anunciar o número de cada Passo, insira [PAUSA_PASSO_NUMERO], depois leia o título completo e insira [PAUSA_PASSO_TITULO] antes de continuar com os cálculos. Exemplo: Passo um [PAUSA_PASSO_NUMERO] Calcular o rotacional [PAUSA_PASSO_TITULO]. Se não houver título, insira somente [PAUSA_PASSO_NUMERO]. Não use esses marcadores em outras linhas nem os pronuncie. '
             'Nas linhas iniciadas por Escrever:, pronuncie Escrever, faça uma pequena pausa e leia integralmente a explicação. Não pronuncie dois pontos nem acrescente parênteses ao marcador. Nessas linhas, Escrever substitui Linha de baixo, inclusive quando não forem a primeira linha. Nas demais linhas mantenha as regras anteriores. '
-            'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Nas explicações em linguagem natural, mantenha as vírgulas gramaticais como pausas, mas pronuncie as vírgulas das expressões matemáticas nelas contidas. Não fale vírgulas acrescentadas apenas para cadência da narração. '
+            'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Pronuncie também cada vírgula escrita nas explicações em linguagem natural, inclusive quando separar ideias na mesma linha. A palavra vírgula é obrigatória para cada marcador VIRGULA_ORIGINAL recebido; nunca omita esse marcador nem o substitua por pausa. Não fale vírgulas acrescentadas apenas para cadência da narração. '
             'Leia todos os sinais: + como sinal mais, − ou - como sinal menos, '
             '= como sinal de igual, × como sinal de multiplicação vetorial quando aplicável, '
             '· como sinal de multiplicação escalar quando aplicável e ÷ como sinal de divisão. '
@@ -3553,6 +3571,8 @@ def narrar_texto_aprovado(escrita):
     narracao = (terceira.output_text or '').strip()
     if not narracao:
         raise ValueError('A IA não produziu o texto para áudio.')
+    import re
+    narracao = re.sub(r'VIRGULA_ORIGINAL', 'vírgula', narracao, flags=re.I)
     return narracao
 
 
@@ -4017,7 +4037,7 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
     texto = preparar_texto_para_tts(narrar_texto_aprovado(escrita))
     if not texto.strip():
         raise ValueError("Narração vazia")
-    partes = dividir_texto_tts(texto)
+    partes = dividir_narracao_com_pausas(texto)
     audio_id = uuid.uuid4().hex[:12]
     caminho_wav = os.path.join(AUDIO_DIR, audio_id + ".wav")
     filtro = filtro_volume_audio()
@@ -4028,6 +4048,9 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
                 for indice, parte in enumerate(partes, 1):
                     with _trava_audio_individual:
                         _estados_audio_individual[imagem_nome] = {"estado": "gerando", "progresso": f"{indice}/{len(partes)}"}
+                    if isinstance(parte, int):
+                        final.writeframes(b"\x00" * (16000 * parte))  # silencio PCM em segundos
+                        continue
                     mp3 = os.path.join(pasta, "parte.mp3")
                     wav = os.path.join(pasta, "parte.wav")
                     try:
@@ -5024,3 +5047,4 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=5000
     )
+
