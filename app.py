@@ -3191,13 +3191,13 @@ def preparar_texto_para_tts(texto):
     """Evita pronuncias ruins de diferenciais matematicos no TTS."""
     import re
     texto = str(texto or "")
-    # Pronuncia convencional do guia: "del" identifica somente os diferenciais.
+    # Dê di identifica o diferencial comum; dél fica reservado ao símbolo ∂.
     # Nao alterar a escrita matematica da resolucao, apenas o texto para voz.
     for variavel, falado in (("theta", "teta"), ("teta", "teta"), ("θ", "teta"),
-                            ("x", "xis"), ("y", "ipsilon"), ("z", "ze"), ("r", "erre"),
-                            ("t", "te"), ("u", "u"), ("v", "ve")):
+                            ("x", "xis"), ("y", "ípsilon"), ("z", "zê"), ("r", "érre"),
+                            ("t", "tê"), ("u", "u"), ("v", "vê")):
         texto = re.sub(r'(?<![A-Za-z])d\s*' + re.escape(variavel) + r'(?![A-Za-z])',
-                       'del ' + falado, texto, flags=re.IGNORECASE)
+                       'dê di ' + falado, texto, flags=re.IGNORECASE)
     return texto
 
 
@@ -3369,7 +3369,7 @@ PROMPT_DITADO_EXERCICIO = (
     "= = sinal de igual; × = sinal de multiplicação vetorial quando for entre vetores, "
     "caso contrário sinal de multiplicação; · = sinal de multiplicação escalar entre vetores; "
     "÷ = sinal de divisão. Não omita sinais dentro de parênteses, frações ou resultados. "
-    "Pronuncie ∂ como dél, jamais derivada parcial. "
+    "Pronuncie ∂ como dél, jamais derivada parcial. Pronuncie o diferencial comum d como dê di seguido da variável, nunca dél: dx = dê di xis, dy = dê di ípsilon, dz = dê di zê, dt = dê di tê, du = dê di u, inclusive em integrais, derivadas ordinárias e produtos de diferenciais. Reserve dél exclusivamente para ∂ (ou o comando LaTeX partial). Preserve a distinção em todas as variáveis. "
     "Para cada fração, vertical ou escrita com / ou ⁄, diga: Fração, numerador, [expressão de cima], "
     "denominador, [expressão de baixo], fim da fração. Nunca diga barra em uma fração. Preserve o sinal externo e os agrupamentos. Exemplo: -3/5 = sinal menos, fração, numerador três, denominador cinco, fim da fração. "
     "Leia parênteses como abre parênteses e fecha parênteses, expoentes como ao quadrado, "
@@ -3402,9 +3402,9 @@ os.makedirs(PASTA_TREINAMENTO, exist_ok=True)
 ARQUIVO_EXEMPLOS = os.path.join(PASTA_TREINAMENTO, "exemplos_aprovados.json")
 exemplos_lock = threading.RLock()
 
-PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título. Retorne somente a resolução.'
+PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. No bloco Resultado final, escreva somente o valor ou expressão resultante, sem repetir o nome, símbolo ou operação já calculada (integral, gradiente, rotacional, derivada etc.) nem o sinal de igual introdutório. Preserve unidades, constantes de integração, condições, identificação de múltiplas respostas e equações quando indispensáveis ao significado (por exemplo, soluções de equações ou funções implícitas). A regra vale para todas as matérias e exercícios e somente para o bloco final. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título. Retorne somente a resolução.'
 
-EXEMPLO_APROVADO = 'EXEMPLO DE ESTILO INTERMEDIÁRIO (não copie valores):\nPasso Integração em x\n∂φ/∂x = 2xy+z²\nφ = ∫(2xy+z²) dx = x²y+xz²+g(y,z)\nPasso Integração em y\n∂φ/∂y = x²+∂g/∂y = x²+2yz\n∂g/∂y = 2yz\ng(y,z) = ∫2yz dy = y²z+h(z)\nPasso Verificação em z\nφ = x²y+xz²+y²z+h(z)\n∂φ/∂z = 2xz+y²+h′(z) = 2xz+y²\nh′(z) = 0 ⇒ h(z) = C\nEscrever: Como ∇φ = F, o campo é conservativo.\nResultado final\nφ = x²y+xz²+y²z+C'
+EXEMPLO_APROVADO = 'EXEMPLO DE ESTILO INTERMEDIÁRIO (não copie valores):\nPasso Integração em x\n∂φ/∂x = 2xy+z²\nφ = ∫(2xy+z²) dx = x²y+xz²+g(y,z)\nPasso Integração em y\n∂φ/∂y = x²+∂g/∂y = x²+2yz\n∂g/∂y = 2yz\ng(y,z) = ∫2yz dy = y²z+h(z)\nPasso Verificação em z\nφ = x²y+xz²+y²z+h(z)\n∂φ/∂z = 2xz+y²+h′(z) = 2xz+y²\nh′(z) = 0 ⇒ h(z) = C\nEscrever: Como ∇φ = F, o campo é conservativo.\nResultado final\nx²y+xz²+y²z+C'
 
 def carregar_exemplos_aprovados():
     with exemplos_lock:
@@ -3439,6 +3439,10 @@ def garantir_titulo_resultado_final(resolucao):
         "revisao_insegura", "revisão insegura"
     )):
         return resolucao
+    # Preserva blocos finais existentes, inclusive resultados sem sinal de igual.
+    marcadores = [i for i, linha in enumerate(linhas) if re.fullmatch(r"\s*(?:#{1,4}\s*)?resultado\s+final\s*[:：.]?\s*", linha, re.I)]
+    if len(marcadores) == 1 and any(l.strip() for l in linhas[marcadores[0]+1:]):
+        return "\n".join(linhas).strip()
     # Remove somente títulos isolados; mantém expressões e cálculos intactos.
     linhas = [linha for linha in linhas if not re.fullmatch(
         r"\s*(?:#{1,4}\s*)?resultado\s+final\s*[:：.]?\s*", linha, re.I
@@ -3513,7 +3517,7 @@ def narrar_texto_aprovado(escrita):
             'Leia todos os sinais: + como sinal mais, − ou - como sinal menos, '
             '= como sinal de igual, × como sinal de multiplicação vetorial quando aplicável, '
             '· como sinal de multiplicação escalar quando aplicável e ÷ como sinal de divisão. '
-            'Pronuncie ∂ como dél, NUNCA derivada parcial. '
+            'Pronuncie ∂ como dél, NUNCA derivada parcial. Pronuncie o diferencial comum d como dê di seguido da variável, nunca dél: dx = dê di xis, dy = dê di ípsilon, dz = dê di zê, dt = dê di tê, du = dê di u, inclusive em integrais, derivadas ordinárias e produtos de diferenciais. Reserve dél exclusivamente para ∂ (ou o comando LaTeX partial). Preserve a distinção em todas as variáveis. '
             'Para cada fração diga Fração, numerador, conteúdo de cima, denominador, '
             'conteúdo de baixo, fim da fração, preservando cada sinal em ambos. '
             'Esta regra vale igualmente para frações verticais, LaTeX e frações escritas com / ou ⁄. '
@@ -3533,6 +3537,7 @@ def narrar_texto_aprovado(escrita):
             'subscrito ípsilon; R_z = érre maiúsculo subscrito zê; X = xis maiúsculo; '
             'x = xis. Para ∇ diga sinal de gradiente. '
             'Leia integrais definidas como integral de limite inferior até limite superior, preservando ambos; nunca fale INT ou chaves da marcação interna. '
+            'No bloco Resultado final, leia somente o resultado escrito, sem acrescentar o nome da operação, a fórmula inicial ou sinal de igual que não esteja escrito. Preserve todas as informações indispensáveis presentes. '
             'Não acrescente explicações, justificativas, contas nem palavras introdutórias. '
             'Leia todos os termos e sinais de cada linha, inclusive zeros e cancelamentos. Nunca resuma. '
             'Não diga Pula linha nem Próxima linha. Sem Markdown ou LaTeX. '
