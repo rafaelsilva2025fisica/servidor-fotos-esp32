@@ -3517,6 +3517,7 @@ def narrar_texto_aprovado(escrita):
             'Para cada fração diga Fração, numerador, conteúdo de cima, denominador, '
             'conteúdo de baixo, fim da fração, preservando cada sinal em ambos. '
             'Esta regra vale igualmente para frações verticais, LaTeX e frações escritas com / ou ⁄. '
+            'As fórmulas podem estar em LaTeX validado: interprete cada comando frac com seus dois grupos completos, inclusive aninhados, partial como dél, e os expoentes e subscritos com seus agrupamentos. Nunca leia os nomes dos comandos ou as chaves de LaTeX. '
             'Nunca pronuncie barra nem dividido por quando a barra representar uma fração. '
             'Exemplos: 3/2 = fração, numerador três, denominador dois, fim da fração; '
             '−1/10 = sinal menos, fração, numerador um, denominador dez, fim da fração. '
@@ -3832,9 +3833,9 @@ def _svg_resolucao(titulo, conteudo):
 # =========================================================
 _trava_render_png = threading.Lock()
 
-def _latex_para_imagem(escrita, titulo, destino):
+def _latex_para_imagem(escrita, titulo, destino, linhas_validadas=None):
     """Formata o texto revisado em linhas LaTeX e renderiza com mathtext.
-    Se a conversão falhar, desenha o texto original em PNG sem perder conteúdo.
+    Se a conversão falhar, tenta novamente; nunca publica fallback sem formatação.
     """
     import matplotlib
     matplotlib.use('Agg')
@@ -3866,29 +3867,51 @@ def _latex_para_imagem(escrita, titulo, destino):
         'Para INT{a}{b}, escreva \\int_{a}^{b}. '
         'Cada linha original numerada deve gerar exatamente uma linha com o mesmo número, no formato 1 MAT: ... ou 1 TXT: ... . Não acrescente títulos nem combine linhas. Preserve títulos e texto existentes. RESOLUÇÃO ORIGINAL:\n' + '\n'.join(f'{i} {v}' for i,v in enumerate(originais,1))
     )
-    convertidas = {}
-    try:
-        resposta = openai_client.responses.create(model=OPENAI_MODEL,
-            input=[{'role':'user','content':[{'type':'input_text','text':pedido}]}])
-        for linha in (resposta.output_text or '').splitlines():
-            m = re.fullmatch(r"\s*(\d+)\s+(MAT|TXT):\s*(.+)", linha)
-            if m:
+    from matplotlib.mathtext import MathTextParser
+    parser = MathTextParser('agg')
+    motivo = ''
+    for tentativa in range(3):
+        try:
+            resposta = openai_client.responses.create(model=OPENAI_MODEL,
+                input=[{'role':'user','content':[{'type':'input_text','text':pedido +
+                    '\nClassifique como MAT toda linha de cálculo, inclusive fórmulas com frações. '
+                    'Use \\frac também para derivadas. Não use barras de divisão em MAT. '
+                    'Para texto misturado com fórmulas, use MAT com palavras em \\mathrm{...} e espaços escapados. '
+                    'Corrija os erros da tentativa anterior: ' + motivo}]}])
+            convertidas = {}
+            for linha in (resposta.output_text or '').splitlines():
+                m = re.fullmatch(r"\s*(\d+)\s+(MAT|TXT):\s*(.+)", linha)
+                if not m: raise ValueError('Formato de linha inválido')
                 i = int(m.group(1))
-                if i in convertidas:
-                    raise ValueError('Linha duplicada na conversão')
+                if i in convertidas: raise ValueError('Linha duplicada')
                 convertidas[i] = ('math' if m.group(2)=='MAT' else 'text', m.group(3).strip().strip('$'))
-    except Exception as erro:
-        print('Conversão visual: usando texto original:', repr(erro), flush=True)
-        convertidas = {}
-    itens = [convertidas.get(i, ('text', v)) if convertidas.get(i, ('text', v))[0] == 'math' and not re.match(r'^(?:Escrever\s*:|Passo\b|Resultado final\b|Rotacional\s*:?$|Divergente\s*:?$|Função potencial\s*:?$)', v, re.I) else ('text', v) for i,v in enumerate(originais,1)]
-    # Segunda proteção: corrige frações numéricas simples que escaparam da IA.
-    # Expressões complexas ficam a cargo da conversão LaTeX para preservar a precedência.
-    def corrigir_fracoes_numericas(valor):
-        return re.sub(r"(?<![\w.}^/⁄])([0-9]+)\s*[/⁄]\s*([0-9]+)(?![\w.0-9^/⁄])",
-                      lambda m: r"\frac{" + m[1] + "}{" + m[2] + "}", valor)
-    itens = [(tipo, corrigir_fracoes_numericas(valor) if tipo == 'math' else valor)
-             for tipo, valor in itens]
-    def desenhar(itens, fallback=False):
+            if set(convertidas) != set(range(1, len(originais)+1)):
+                raise ValueError('Conversão incompleta')
+            itens = []
+            for i, original in enumerate(originais, 1):
+                tipo, valor = convertidas[i]
+                titulo_ou_prosa = bool(re.match(r'^(?:Escrever\s*:|Passo\b|Resultado final\b|Rotacional\s*:?$|Divergente\s*:?$|Função potencial\s*:?$)', original, re.I))
+                if titulo_ou_prosa:
+                    tipo, valor = 'text', original
+                if tipo == 'text':
+                    valor = original
+                    if not titulo_ou_prosa and (re.search(r'[/⁄∂∫=]', original)):
+                        raise ValueError(f'Linha {i}: expressão matemática classificada como TXT')
+                else:
+                    if re.search(r'[/⁄]', valor):
+                        raise ValueError(f'Linha {i}: barra residual em fórmula')
+                    if re.search(r'[/⁄]', original) and r'\frac' not in valor:
+                        raise ValueError(f'Linha {i}: fração ausente')
+                    with _trava_render_png:
+                        parser.parse('$'+valor+'$', dpi=110)
+                itens.append((tipo, valor))
+            break
+        except Exception as erro:
+            motivo = str(erro)[:1000]
+            print(f'Conversão matemática {tentativa+1}/3: {motivo}', flush=True)
+    else:
+        raise ValueError('Não foi possível validar a formatação matemática: ' + motivo)
+    def desenhar(itens):
         from matplotlib.lines import Line2D
         import re
         linhas = []
@@ -3925,7 +3948,7 @@ def _latex_para_imagem(escrita, titulo, destino):
                     pos += .85
                 else:
                     caixa = dict(boxstyle='square,pad=0.25', facecolor='white', edgecolor='#17233a') if em_final else None
-                    texto = ('$' + conteudo + '$' if tipo == 'math' and not fallback and 'INT{' not in conteudo else _formatar_integral_interna(conteudo))
+                    texto = ('$' + conteudo + '$' if tipo == 'math' and 'INT{' not in conteudo else _formatar_integral_interna(conteudo))
                     fig.text(.055, 1-pos/altura, texto, fontsize=16 if tipo == 'math' else 14, va='top', color='#111827', fontfamily='DejaVu Sans', bbox=caixa)
                     pos += .65
             fig.savefig(temporario, format='png', dpi=110, facecolor='white', transparent=False)
@@ -3942,23 +3965,20 @@ def _latex_para_imagem(escrita, titulo, destino):
         os.replace(temporario, destino)
     try:
         with _trava_render_png:
-            try:
-                desenhar(itens)
-                validar()
-            except Exception as erro:
-                print("Render PNG: fallback:", repr(erro), flush=True)
-                desenhar([('text', linha) for linha in escrita.splitlines()], fallback=True)
-                validar()
+            desenhar(itens)
+            validar()
+        if linhas_validadas is not None:
+            linhas_validadas.extend(valor for tipo, valor in itens)
     finally:
         if os.path.exists(temporario):
             os.remove(temporario)
     return destino
 
 
-def _criar_png_resolucao(escrita, titulo, prefixo='treinador'):
+def _criar_png_resolucao(escrita, titulo, prefixo='treinador', linhas_validadas=None):
     nome = f'{prefixo}_{uuid.uuid4().hex[:12]}.png'
     destino = os.path.join(PASTA_RESOLUCOES, nome)
-    _latex_para_imagem(escrita, titulo, destino)
+    _latex_para_imagem(escrita, titulo, destino, linhas_validadas)
     return '/resolucoes/' + nome
 
 
@@ -3977,8 +3997,10 @@ def obter_resolucao_compartilhada(nome, numero, imagem_url, arquivo_base_id, ind
             registro = {'escrita': escrita, 'imagem': None}
             _resolucoes_compartilhadas[chave] = registro
         if registro['imagem'] is None:
+            linhas_validadas = []
             registro['imagem'] = _criar_png_resolucao(registro['escrita'], f'Exercício {numero}',
-                prefixo=f'{os.path.splitext(nome)[0]}__{indice:02d}')
+                prefixo=f'{os.path.splitext(nome)[0]}__{indice:02d}', linhas_validadas=linhas_validadas)
+            registro['escrita'] = '\n'.join(linhas_validadas)
         return registro['escrita']
 
 
@@ -4938,8 +4960,10 @@ def treinador_resolver():
     if not numero: numero = 'visível na imagem'
     imagem_url = 'data:'+tipo+';base64,'+base64.b64encode(dados).decode('ascii')
     try:
-        escrita, narracao = executar_resolucao_padronizada(numero, imagem_url, material_base_file_id)
-        imagem_resolucao = _criar_png_resolucao(escrita, f'Exercício {numero}')
+        escrita = resolver_texto_aprovado(numero, imagem_url, material_base_file_id)
+        linhas_validadas = []
+        imagem_resolucao = _criar_png_resolucao(escrita, f'Exercício {numero}', linhas_validadas=linhas_validadas)
+        narracao = narrar_texto_aprovado('\n'.join(linhas_validadas))
         return jsonify({'ok':True,'escrita':escrita,'narracao':narracao,'imagem_url':imagem_resolucao})
     except ValueError as erro:
         return jsonify({'erro':str(erro)}), 422
