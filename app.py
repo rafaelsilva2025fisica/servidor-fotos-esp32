@@ -52,39 +52,6 @@ openai_client = OpenAI(api_key=OPENAI_API_KEY, timeout=90.0, max_retries=1) if O
 # RLock evita deadlock quando uma rotina com lock chama outra que tambem usa lock.
 lock = threading.RLock()
 
-ARQUIVO_VOLUME = os.environ.get("ARQUIVO_VOLUME_AUDIO", os.path.join(os.path.dirname(os.path.abspath(__file__)), "volume_audio.json"))
-volume_audio = 50
-try:
-    with open(ARQUIVO_VOLUME, encoding="utf-8") as f:
-        v = json_volume.load(f)["volume"]
-        if type(v) is int and 0 <= v <= 100:
-            volume_audio = v
-except (OSError, ValueError, KeyError, TypeError):
-    pass
-
-def filtro_volume_audio():
-    with lock:
-        return f"volume={volume_audio / 100:.2f}"
-
-@app.route("/api/config-volume", methods=["GET", "POST"])
-def configurar_volume_audio():
-    global volume_audio
-    with lock:
-        if request.method == "POST":
-            dados = request.get_json(silent=True)
-            v = dados.get("volume") if isinstance(dados, dict) else None
-            if type(v) is not int or not 0 <= v <= 100:
-                return jsonify(erro="Volume deve ser inteiro de 0 a 100."), 400
-            try:
-                temporario = ARQUIVO_VOLUME + ".tmp"
-                with open(temporario, "w", encoding="utf-8") as f:
-                    json_volume.dump({"volume": v}, f)
-                os.replace(temporario, ARQUIVO_VOLUME)
-            except OSError:
-                app.logger.exception("Falha ao salvar volume")
-                return jsonify(erro="Não foi possível salvar a configuração."), 500
-            volume_audio = v
-        return jsonify(volume=volume_audio)
 
 
 # Velocidade opcional das resoluções; sem ajuste, preserva a velocidade original de cada fluxo.
@@ -874,43 +841,6 @@ audio {
         setInterval(atualizarDownloadAudio, 1000);
         </script>
 
-        <div class="status-card" id="painelVolumeIA" style="text-align:left;border:2px solid #58a6ff;background:#161b22;">
-            <h2 style="margin-top:0;font-size:18px;">🔊 CONTROLE DE VOLUME DOS ÁUDIOS DA IA</h2>
-            <label for="volumeGeracao">Volume: <strong id="volumeGeracaoValor">—</strong></label>
-            <input id="volumeGeracao" type="range" min="0" max="100" step="1" value="50" disabled style="width:100%;margin:15px 0;accent-color:#58a6ff;height:26px;">
-            <button id="salvarVolumeGeracao" disabled style="background:#238636;color:white;width:100%;">SALVAR VOLUME</button>
-            <div id="volumeGeracaoStatus" class="detalhe" role="status">Carregando configuração...</div>
-            <p style="font-size:13px;color:#c9d1d9;margin-bottom:0;">Aplica-se aos novos áudios da IA, inclusive os enviados à ESP32. 0% = mudo; 100% = volume original.</p>
-        </div>
-        <script>
-const volumeGeracao = document.getElementById("volumeGeracao");
-const volumeGeracaoValor = document.getElementById("volumeGeracaoValor");
-const salvarVolumeGeracao = document.getElementById("salvarVolumeGeracao");
-const volumeGeracaoStatus = document.getElementById("volumeGeracaoStatus");
-volumeGeracao.oninput = () => { volumeGeracaoValor.textContent = volumeGeracao.value + "%"; volumeGeracaoStatus.textContent = "Alteração ainda não salva."; };
-async function carregarVolumeGeracao() {
-    try {
-        const r = await fetch("/api/config-volume", {cache:"no-store"});
-        if (!r.ok) throw new Error("Falha ao consultar volume");
-        const d = await r.json();
-        volumeGeracao.value = d.volume;
-        volumeGeracaoValor.textContent = d.volume + "%";
-        volumeGeracaoStatus.textContent = "Volume salvo: " + d.volume + "%. Aplica-se aos novos áudios.";
-        volumeGeracao.disabled = salvarVolumeGeracao.disabled = false;
-    } catch(e) { volumeGeracaoStatus.textContent = e.message; }
-}
-salvarVolumeGeracao.onclick = async () => {
-    volumeGeracao.disabled = salvarVolumeGeracao.disabled = true;
-    try {
-        const r = await fetch("/api/config-volume", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({volume:Number(volumeGeracao.value)})});
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.erro || "Falha ao salvar");
-        volumeGeracaoStatus.textContent = "Volume salvo: " + d.volume + "%. Aplica-se aos novos áudios.";
-    } catch(e) { volumeGeracaoStatus.textContent = e.message; }
-    finally { volumeGeracao.disabled = salvarVolumeGeracao.disabled = false; }
-};
-carregarVolumeGeracao();
-        </script>
 
         <div class="status-card" id="painelVelocidadeIA" style="text-align:left;border:2px solid #58a6ff;background:#161b22;">
             <h2 style="margin-top:0;font-size:18px;">⏩ VELOCIDADE DAS RESOLUÇÕES DA IA</h2>
@@ -3278,7 +3208,6 @@ def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_fin
         partes.extend((parte, velocidade_menu) for parte in dividir_texto_tts(texto_menu_final))
     if not partes:
         raise ValueError("Narração vazia")
-    filtro = filtro_volume_audio()
     try:
         with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
             with wave.open(destino, "wb") as final:
@@ -3294,7 +3223,7 @@ def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_fin
                     fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
                         voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade_trecho)
                     fala.stream_to_file(mp3)
-                    subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn", "-af", filtro,
+                    subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn",
                         "-acodec", "pcm_s16le", "-ar", "8000", "-ac", "1", wav],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=True)
                     with wave.open(wav, "rb") as trecho:
@@ -4127,7 +4056,6 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
     partes = dividir_narracao_com_pausas(texto)
     audio_id = uuid.uuid4().hex[:12]
     caminho_wav = os.path.join(AUDIO_DIR, audio_id + ".wav")
-    filtro = filtro_volume_audio()
     try:
         with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
             with wave.open(caminho_wav, "wb") as final:
@@ -4146,7 +4074,7 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
                         fala.stream_to_file(mp3)
                     except Exception as erro:
                         raise RuntimeError(f"API de áudio, parte {indice}/{len(partes)}: {type(erro).__name__} (HTTP {getattr(erro, 'status_code', None) or 'indisponível'})") from erro
-                    resultado = subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn", "-af", filtro,
+                    resultado = subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn",
                         "-acodec", "pcm_s16le", "-ar", "8000", "-ac", "1", wav],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
                     if resultado.returncode:
