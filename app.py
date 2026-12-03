@@ -7,11 +7,10 @@ import os
 import base64
 import uuid
 import textwrap
-import html   
+import html
 import subprocess
-import json as json_volume 
 import imageio_ffmpeg
-from datetime import datetime 
+from datetime import datetime
 from openai import OpenAI
 
 app = Flask(__name__)
@@ -36,7 +35,7 @@ GERAR_RESOLUCOES_AUTOMATICAS = os.environ.get("GERAR_RESOLUCOES_AUTOMATICAS", "1
 # CONFIGURAÇÃO
 # =========================================================
 
-AUDIO_DIR = "/tmp/audios" 
+AUDIO_DIR = "/tmp/audios"
 os.makedirs(AUDIO_DIR, exist_ok=True)
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -52,56 +51,9 @@ openai_client = OpenAI(api_key=OPENAI_API_KEY, timeout=90.0, max_retries=1) if O
 # RLock evita deadlock quando uma rotina com lock chama outra que tambem usa lock.
 lock = threading.RLock()
 
-
-
-# Velocidade opcional das resoluções; sem ajuste, preserva a velocidade original de cada fluxo.
-ARQUIVO_VELOCIDADE = os.environ.get("ARQUIVO_VELOCIDADE_AUDIO", os.path.join(os.path.dirname(os.path.abspath(__file__)), "velocidade_audio.json"))
-velocidade_configurada = None
-
-def velocidade_valida(v):
-    return type(v) in (int, float) and 0.25 <= v <= 2.0
-
-try:
-    with open(ARQUIVO_VELOCIDADE, encoding="utf-8") as f:
-        v = json_volume.load(f)["velocidade"]
-        if velocidade_valida(v):
-            velocidade_configurada = float(v)
-except (OSError, ValueError, KeyError, TypeError):
-    pass
-
-def velocidade_efetiva(padrao):
-    with lock:
-        return padrao if velocidade_configurada is None else velocidade_configurada
-
-@app.route("/api/config-velocidade", methods=["GET", "POST"])
-def configurar_velocidade_audio():
-    global velocidade_configurada
-    with lock:
-        if request.method == "POST":
-            dados = request.get_json(silent=True)
-            if not isinstance(dados, dict) or "velocidade" not in dados:
-                return jsonify(erro="Configuração inválida."), 400
-            v = dados["velocidade"]
-            if v is not None and not velocidade_valida(v):
-                return jsonify(erro="Velocidade deve estar entre 0,25 e 2,00."), 400
-            try:
-                temporario = ARQUIVO_VELOCIDADE + ".tmp"
-                with open(temporario, "w", encoding="utf-8") as f:
-                    json_volume.dump({"velocidade": v}, f)
-                os.replace(temporario, ARQUIVO_VELOCIDADE)
-            except OSError:
-                app.logger.exception("Falha ao salvar velocidade")
-                return jsonify(erro="Não foi possível salvar a configuração."), 500
-            velocidade_configurada = v
-        return jsonify(velocidade=velocidade_configurada)
-
-
 ultimo_sinal_esp = 0.0
 esp_ws = None
-download_audio_atual = None
 audios = {}
-reset_geracao = 0  # invalida trabalhos de audio iniciados antes do reset
-reset_pendente = False  # reenviar na proxima conexao da placa
 
 # Arquivos enviados manualmente para /downloads no SD da ESP32
 arquivos_sd = {}
@@ -111,8 +63,6 @@ arquivos_sd = {}
 # =========================================================
 exercicios_atuais = []
 aguardando_resposta_menu = False
-menu_audio_ativo = None
-escolhas_recebidas = {}
 foto_sessao_atual = None
 nome_foto_sessao_atual = None
 quantidade_exercicios_sessao = 0
@@ -241,10 +191,8 @@ ESTADOS_ESP_COM_TIMEOUT = {"REENVIANDO_AUDIO", "AGUARDANDO_AUDIO", "AGUARDANDO_R
 ESTADOS_ERRO_COM_TIMEOUT = {"ERRO", "ERRO_AUDIO"}
 TIMEOUT_ESTADO_ERRO = 30
 TIMEOUT_ESTADO_ESP = 180  # segundos
-TIMEOUT_MENU_ESP = 900  # download, reprodução e reconexão
 
 def vigiar_estado_esp():
-    global aguardando_resposta_menu
     while True:
         time.sleep(10)
         try:
@@ -252,8 +200,7 @@ def vigiar_estado_esp():
                 estado = str(status_ia.get("estado", "")).upper().strip()
                 inicio = float(status_ia.get("inicio", time.time()))
             limite = (TIMEOUT_ESTADO_ERRO if estado in ESTADOS_ERRO_COM_TIMEOUT
-                      else TIMEOUT_MENU_ESP if estado in ESTADOS_ESP_COM_TIMEOUT and aguardando_resposta_menu
-                       else TIMEOUT_ESTADO_ESP if estado in ESTADOS_ESP_COM_TIMEOUT else None)
+                      else TIMEOUT_ESTADO_ESP if estado in ESTADOS_ESP_COM_TIMEOUT else None)
             if limite is not None and time.time() - inicio > limite:
                 # Revalida o estado sob o lock para nao encerrar uma operacao nova.
                 with lock:
@@ -261,6 +208,7 @@ def vigiar_estado_esp():
                                     float(status_ia.get("inicio", 0)) == inicio)
                     if ainda_antigo:
                         # Evita aceitar cliques de um menu expirado.
+                        global aguardando_resposta_menu
                         aguardando_resposta_menu = False
                 if ainda_antigo:
                     adicionar_log_esp32("AVISO", f"Estado {estado} expirou apos {limite}s; liberando sistema.")
@@ -285,7 +233,7 @@ def pagina():
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-<title>Painel de controle</title>
+<title>ESP32 Rafael V1</title>
 
 <style>
 
@@ -425,20 +373,18 @@ audio {
 
 
 .camera-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    margin-bottom: 18px;
+    position: fixed;
+    right: 24px;
+    top: 35px;
+    width: 190px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
 }
 
 .camera-actions button {
     width: 100%;
-    padding: 12px 8px;
-    font-size: 13px;
-}
-
-.camera-actions > div {
-    grid-column: 1 / -1;
+    padding: 15px 18px;
 }
 
 #tirarFoto {
@@ -476,9 +422,11 @@ audio {
     line-height: 1.4;
 }
 
-@media (max-width: 420px) {
+@media (max-width: 1150px) {
     .camera-actions {
-        grid-template-columns: 1fr;
+        position: static;
+        width: 100%;
+        margin-top: 18px;
     }
 }
 
@@ -753,45 +701,11 @@ audio {
 
     <div class="card">
 
-        <div class="camera-actions">
-            <button id="tirarFoto">
-                📷 TIRAR FOTO
-            </button>
+        <h1>ESP32 Rafael V1</h1>
+        <p><a href="/treinador" style="color:#58a6ff;font-weight:bold">🧪 Laboratório de treinamento da IA — enviar exercício e testar narração</a></p>
 
-            <input id="fotoManualInput" type="file" accept="image/*" style="display:none;">
-            <button id="enviarFotoIA" style="background:#238636;color:white;">
-                📤 ENVIAR FOTO PARA IA
-            </button>
-
-            <button id="galeria">
-                🖼️ GALERIA
-            </button>
-            <button id="abrirResolucoes" style="background:#0e7490;color:white;">📐 GALERIA DE RESOLUÇÕES</button>
-
-            <button id="resetLimpo">
-                🧹 RESET LIMPO
-            </button>
-
-            <input id="arquivoEsp" type="file" style="display:none;">
-            <button id="uploadEsp">
-                📁 UPLOAD PARA ESP32
-            </button>
-
-
-
-            <input id="materialBaseInput" type="file" accept=".pdf,.txt,.md,.doc,.docx" style="display:none;">
-            <button id="uploadMaterialBase">
-                📚 GALERIA DE MATERIAIS
-            </button>
-
-
-            <button id="audiosGaleria">
-                🔊 GALERIA DE ÁUDIOS
-            </button>
-
-            <div id="mensagemCamera" hidden style="display:none;"></div>
-            <div id="mensagemUploadEsp" hidden style="display:none;"></div>
-            <div id="mensagemMaterialBase" hidden style="display:none;"></div>
+        <div class="subtitulo">
+            Servidor de áudio ESP32
         </div>
 
         <div class="ia-status-card">
@@ -813,67 +727,6 @@ audio {
             </div>
 
         </div>
-
-        <div class="status-card" style="text-align:left;" id="painelDownloadAudio">
-            <h2 style="margin:0 0 12px;font-size:18px;">⬇️ DOWNLOAD DE ÁUDIO — ESP32</h2>
-            <div id="downloadAudioEstado" role="status">Aguardando download...</div>
-            <progress id="downloadAudioBarra" max="100" value="0" style="width:100%;height:22px;accent-color:#58a6ff;margin:10px 0;"></progress>
-            <strong id="downloadAudioPercentual">0%</strong>
-            <div id="downloadAudioDetalhe" class="detalhe">Nenhum download monitorado.</div>
-            <div class="detalhe">Estimativa dos blocos HTTP atendidos; conclusão confirmada pela ESP32.</div>
-        </div>
-        <script>
-        async function atualizarDownloadAudio() {
-            try {
-                const r = await fetch("/api/progresso-download-audio", {cache:"no-store"});
-                if (!r.ok) throw new Error("Falha na consulta");
-                const d = await r.json();
-                const estados = {aguardando:"Aguardando download...", baixando:"Baixando áudio...", confirmando:"100% solicitado — aguardando confirmação da ESP32", confirmado:"Áudio recebido — confirmado pela ESP32", interrompido:"Transferência sem avanço ou com falha — aguardando retomada"};
-                document.getElementById("downloadAudioEstado").textContent = estados[d.estado] || d.estado;
-                document.getElementById("downloadAudioBarra").value = d.porcentagem || 0;
-                document.getElementById("downloadAudioPercentual").textContent = (d.porcentagem || 0) + "%";
-                document.getElementById("downloadAudioDetalhe").textContent = d.total ?
-                    (d.bytes / 1048576).toFixed(2) + " / " + (d.total / 1048576).toFixed(2) + " MiB | " +
-                    (d.velocidade / 1024).toFixed(1) + " KiB/s (estimativa) | " + d.segundos + " s | Retomadas: " + d.retomadas : "Nenhum download monitorado.";
-            } catch(e) { document.getElementById("downloadAudioEstado").textContent = "Não foi possível consultar o progresso."; }
-        }
-        atualizarDownloadAudio();
-        setInterval(atualizarDownloadAudio, 1000);
-        </script>
-
-
-        <div class="status-card" id="painelVelocidadeIA" style="text-align:left;border:2px solid #58a6ff;background:#161b22;">
-            <h2 style="margin-top:0;font-size:18px;">⏩ VELOCIDADE DAS RESOLUÇÕES DA IA</h2>
-            <label for="velocidadeGeracao">Velocidade: <strong id="velocidadeGeracaoValor">—</strong></label>
-            <input id="velocidadeGeracao" type="range" min="0.25" max="2" step="0.05" value="0.55" disabled style="width:100%;margin:15px 0;accent-color:#58a6ff;height:26px;">
-            <button id="salvarVelocidade" disabled style="background:#238636;color:white;width:100%;">SALVAR VELOCIDADE</button>
-            <button id="restaurarVelocidade" disabled style="background:#30363d;color:white;width:100%;margin-top:8px;">RESTAURAR PADRÃO (0,55x)</button>
-            <div id="velocidadeStatus" class="detalhe" role="status">Carregando configuração...</div>
-            <p style="font-size:13px;color:#c9d1d9;margin-bottom:0;">Aplica-se somente às novas narrações de resoluções. Menus e gabaritos mantêm a velocidade original.</p>
-        </div>
-        <script>
-        (() => {
-            const slider = document.getElementById("velocidadeGeracao"), valor = document.getElementById("velocidadeGeracaoValor"), salvar = document.getElementById("salvarVelocidade"), restaurar = document.getElementById("restaurarVelocidade"), status = document.getElementById("velocidadeStatus");
-            const formato = v => Number(v).toFixed(2).replace(".", ",") + "x";
-            function mostrar(d) {
-                slider.value = d.velocidade ?? 0.55;
-                valor.textContent = d.velocidade === null ? formato(0.55) : formato(d.velocidade);
-                status.textContent = d.velocidade === null ? "Velocidade padrão das resoluções: 0,55x." : "Velocidade salva: " + formato(d.velocidade);
-            }
-            function bloquear(v) { slider.disabled = salvar.disabled = restaurar.disabled = v; }
-            slider.oninput = () => { valor.textContent = formato(slider.value); status.textContent = "Alteração ainda não salva."; };
-            async function gravar(v) {
-                bloquear(true);
-                try {
-                    const r = await fetch("/api/config-velocidade", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({velocidade:v})});
-                    const d = await r.json(); if (!r.ok) throw new Error(d.erro || "Falha ao salvar"); mostrar(d);
-                } catch(e) { status.textContent = e.message; } finally { bloquear(false); }
-            }
-            salvar.onclick = () => gravar(Number(slider.value));
-            restaurar.onclick = () => gravar(null);
-            (async () => { try { const r = await fetch("/api/config-velocidade", {cache:"no-store"}); if (!r.ok) throw new Error("Falha ao consultar velocidade"); mostrar(await r.json()); bloquear(false); } catch(e) { status.textContent = e.message; } })();
-        })();
-        </script>
 
         <div class="audio-card">
 
@@ -903,12 +756,48 @@ audio {
 
         </div>
 
-        <p style="margin:24px 0 0;text-align:center;font-size:13px;"><a href="/treinador" style="color:#8b949e;">🧪 Laboratório de treinamento da IA</a></p>
-
     </div>
 
 
+    <div class="camera-actions">
+        <button id="tirarFoto">
+            📷 TIRAR FOTO
+        </button>
 
+        <button id="galeria">
+            🖼️ GALERIA
+        </button>
+        <button id="abrirResolucoes" style="background:#0e7490;color:white;">📐 GALERIA DE RESOLUÇÕES</button>
+
+        <button id="resetLimpo">
+            🧹 RESET LIMPO
+        </button>
+
+        <input id="arquivoEsp" type="file" style="display:none;">
+        <button id="uploadEsp">
+            📁 UPLOAD PARA ESP32
+        </button>
+
+        <div id="mensagemUploadEsp" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
+            Arquivos serão salvos em /downloads no cartão SD.
+        </div>
+
+        <input id="materialBaseInput" type="file" accept=".pdf,.txt,.md,.doc,.docx" style="display:none;">
+        <button id="uploadMaterialBase">
+            📚 GALERIA DE MATERIAIS
+        </button>
+        <div id="mensagemMaterialBase" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;color:#8b949e;font-size:13px;line-height:1.4;">
+            Nenhum material-base ativo.
+        </div>
+
+        <button id="audiosGaleria">
+            🔊 GALERIA DE ÁUDIOS
+        </button>
+
+        <div id="mensagemCamera">
+            Câmera pronta para comando.
+        </div>
+    </div>
 
 </div>
 
@@ -927,18 +816,9 @@ audio {
 <div id="resolucoesModal" class="galeria-modal">
     <div class="galeria-caixa">
         <div class="galeria-topo"><h2>📐 Resoluções automáticas</h2>
-            <button id="voltarGaleriaFotos" style="display:none;background:#30363d;color:white;">← VOLTAR PARA GALERIA</button>
             <button id="fecharResolucoes" style="background:#30363d;color:white;">FECHAR</button></div>
         <div id="resolucoesEstado" style="color:#8b949e;margin-bottom:14px;"></div>
         <div id="resolucoesGrid" class="galeria-grid"></div>
-    </div>
-</div>
-
-<div id="visualizarResolucaoModal" class="galeria-modal" style="z-index:1001;">
-    <div class="galeria-caixa">
-        <div class="galeria-topo" style="position:sticky;top:0;background:#0d1117;padding:10px 0;z-index:1;"><h2 id="tituloVisualizarResolucao">Resolução</h2>
-            <button id="voltarResolucoes" style="background:#30363d;color:white;">← VOLTAR PARA RESOLUÇÕES</button></div>
-        <img id="imagemVisualizarResolucao" alt="Resolução" style="display:block;width:100%;height:auto;background:white;">
     </div>
 </div>
 
@@ -1164,63 +1044,18 @@ const apagarTodosAudios = document.getElementById("apagarTodosAudios");
 // Galeria adicional: isolada das fotos e do fluxo de áudio.
 const resolucoesModal = document.getElementById("resolucoesModal");
 let atualizadorResolucoes = null;
-let playerResolucaoAtivo = null;
-let assinaturaResolucoes = null;
-let consultaResolucoesAtiva = false;
 let fotoResolucoesSelecionada = null;
-let origemGaleriaFotos = false;
-let scrollGaleriaFotos = 0;
-const visualizarResolucaoModal = document.getElementById("visualizarResolucaoModal");
-function visualizarResolucao(item, origem = "resolucoes") {
-    document.getElementById("tituloVisualizarResolucao").textContent = origem === "fotos" ? "Foto original" : "Resolução";
-    document.getElementById("voltarResolucoes").textContent = origem === "fotos" ? "← VOLTAR PARA GALERIA" : "← VOLTAR PARA RESOLUÇÕES";
-    document.getElementById("imagemVisualizarResolucao").src = item.url;
-    visualizarResolucaoModal.classList.add("aberta");
-    visualizarResolucaoModal.scrollTop = 0;
-}
-function voltarResolucoes() {
-    visualizarResolucaoModal.classList.remove("aberta");
-    document.getElementById("imagemVisualizarResolucao").removeAttribute("src");
-}
-document.getElementById("voltarResolucoes").onclick = voltarResolucoes;
-visualizarResolucaoModal.onclick = function(e) {
-    if (e.target === visualizarResolucaoModal) voltarResolucoes();
-};
 async function carregarResolucoes() {
-    if (consultaResolucoesAtiva) return;
-    consultaResolucoesAtiva = true;
-    const fotoConsulta = fotoResolucoesSelecionada;
     try {
         const filtro = fotoResolucoesSelecionada ? "&foto=" + encodeURIComponent(fotoResolucoesSelecionada) : "";
         const r = await fetch("/api/resolucoes?t=" + Date.now() + filtro, {cache:"no-store"});
         const dados = await r.json();
         if (!r.ok) throw new Error("Falha ao consultar resoluções");
-        if (fotoConsulta !== fotoResolucoesSelecionada || !resolucoesModal.classList.contains("aberta")) return;
         const grid = document.getElementById("resolucoesGrid");
-        const assinatura = JSON.stringify((dados.imagens || []).map(i => [i.nome, i.audio_estado, i.audio_url, i.audio_erro, i.audio_progresso]));
-        if (assinatura !== assinaturaResolucoes) {
-        assinaturaResolucoes = assinatura;
-        if (!grid.children.length) grid.textContent = "";
-        const cardsAnteriores = new Map(Array.from(grid.children).filter(c => c.dataset.nome).map(c => [c.dataset.nome, c]));
-        const nomesAtuais = new Set((dados.imagens || []).map(i => i.nome));
-        for (const c of Array.from(grid.childNodes)) if (!c.dataset || !nomesAtuais.has(c.dataset.nome)) c.remove();
-        // Exibe as resoluções na ordem numérica crescente: 1, 2, 3...
-        // Mantém a ordem recebida para arquivos sem número identificável.
-        const imagensOrdenadas = [...(dados.imagens || [])].sort((a, b) => {
-            const numero = item => {
-                const match = String(item.nome || "").match(/__(\d+)_/);
-                return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
-            };
-            return numero(a) - numero(b);
-        });
-        imagensOrdenadas.forEach(item => {
-            const anterior = cardsAnteriores.get(item.nome);
-            if (anterior) { anterior.atualizarAudio(item); return; }
-            const card = document.createElement("div"); card.className = "foto-card"; card.dataset.nome = item.nome;
-            const a = document.createElement("button"); a.type = "button";
-            a.style.cssText = "display:block;width:100%;padding:0;background:transparent;border-radius:0;";
-            a.setAttribute("aria-label", "Ampliar resolução " + item.nome);
-            a.onclick = function() { visualizarResolucao(item); };
+        grid.replaceChildren();
+        (dados.imagens || []).forEach(item => {
+            const card = document.createElement("div"); card.className = "foto-card";
+            const a = document.createElement("a"); a.href = item.url; a.target = "_blank"; a.rel = "noopener";
             const img = document.createElement("img"); img.src = item.url; img.alt = item.nome;
             a.appendChild(img); card.appendChild(a);
             const info = document.createElement("div"); info.className = "foto-info";
@@ -1234,74 +1069,16 @@ async function carregarResolucoes() {
             baixar.setAttribute("aria-label", "Baixar " + (indice ? "resolução " + Number(indice[1]) : item.nome));
             baixar.style.cssText = "display:block;margin:8px;padding:12px;text-align:center;background:#238636;color:white;border-radius:8px;font-weight:bold;text-decoration:none;touch-action:manipulation;";
             card.appendChild(baixar);
-            const ouvir = document.createElement("button");
-            ouvir.type = "button";
-            ouvir.style.cssText = "display:block;margin:8px;width:calc(100% - 16px);padding:12px;";
-            const player = document.createElement("audio");
-            player.controls = true;
-            player.preload = "none";
-            player.style.cssText = "display:none;width:100%;margin:8px 0;";
-            player.onplay = () => {
-                if (playerResolucaoAtivo && playerResolucaoAtivo !== player) playerResolucaoAtivo.pause();
-                playerResolucaoAtivo = player;
-            };
-            const detalheAudio = document.createElement("div");
-            detalheAudio.style.cssText = "padding:8px;color:#f0b7a9;font-size:12px;overflow-wrap:anywhere;";
-            let atual = item;
-            card.atualizarAudio = function(novo) {
-                atual = novo;
-                const estado = novo.audio_estado;
-                const rotulos = {aguardando:"⏳ AGUARDANDO ÁUDIO", gerando:"⏳ GERANDO ÁUDIO...", pronto:"🔊 ESCUTAR ÁUDIO", erro:"🔄 TENTAR NOVAMENTE", disponivel:"🎵 CRIAR ÁUDIO", indisponivel:"ÁUDIO INDISPONÍVEL"};
-                ouvir.textContent = rotulos[estado] || rotulos.indisponivel;
-                ouvir.disabled = !["pronto", "erro", "disponivel"].includes(estado);
-                ouvir.title = novo.audio_erro || "";
-                detalheAudio.textContent = novo.audio_erro || (estado === "gerando" && novo.audio_progresso ? "Parte " + novo.audio_progresso : "");
-                detalheAudio.style.display = detalheAudio.textContent ? "block" : "none";
-                if (estado === "pronto" && novo.audio_url) {
-                    if (player.getAttribute("src") !== novo.audio_url) player.src = novo.audio_url;
-                    player.style.display = "block";
-                } else {
-                    player.pause();
-                    player.removeAttribute("src");
-                    player.style.display = "none";
-                }
-                ouvir.style.background = estado === "pronto" ? "#2563eb" : estado === "erro" ? "#b91c1c" : estado === "gerando" ? "#b45309" : "#64748b";
-            };
-            card.atualizarAudio(item);
-            ouvir.onclick = async function() {
-                try {
-                    if (atual.audio_estado === "pronto") {
-                        if (playerResolucaoAtivo && playerResolucaoAtivo !== player) playerResolucaoAtivo.pause();
-                        if (player.getAttribute("src") !== atual.audio_url) player.src = atual.audio_url;
-                        player.style.display = "block";
-                        playerResolucaoAtivo = player;
-                        await player.play();
-                    } else {
-                        ouvir.disabled = true;
-                        ouvir.textContent = "⏳ AGUARDANDO ÁUDIO";
-                        const resposta = await fetch("/api/resolucoes/audio/" + encodeURIComponent(item.nome), {method:"POST"});
-                        const dadosAudio = await resposta.json();
-                        if (!resposta.ok) throw new Error(dadosAudio.erro || "Falha ao solicitar áudio");
-                        await carregarResolucoes();
-                    }
-                } catch(e) { assinaturaResolucoes = null; ouvir.disabled = false; ouvir.textContent = "🔄 TENTAR NOVAMENTE"; alert(e.message); }
-            };
-            card.appendChild(ouvir); card.appendChild(detalheAudio); card.appendChild(player);
             grid.appendChild(card);
         });
         if (!dados.imagens || !dados.imagens.length) grid.textContent = "Ainda não há resoluções prontas para esta foto.";
-        }
         const ativos = (dados.jobs || []).filter(j => j.estado !== "concluido");
         document.getElementById("resolucoesEstado").textContent = ativos.length
             ? "⏳ Gerando imagens: " + ativos.map(j => j.concluidos + "/" + j.total).join(", ")
             : "Resoluções disponíveis: " + (dados.imagens || []).length;
     } catch(e) { document.getElementById("resolucoesEstado").textContent = "Erro: " + e.message; }
-    finally { consultaResolucoesAtiva = false; }
 }
-function abrirBibliotecaResolucoes(foto = null, veioDaGaleria = false) {
-    origemGaleriaFotos = veioDaGaleria;
-    document.getElementById("voltarGaleriaFotos").style.display = veioDaGaleria ? "inline-block" : "none";
-    assinaturaResolucoes = null;
+function abrirBibliotecaResolucoes(foto = null) {
     fotoResolucoesSelecionada = foto;
     resolucoesModal.querySelector("h2").textContent = foto
         ? "📐 Resoluções da foto: " + foto
@@ -1309,24 +1086,14 @@ function abrirBibliotecaResolucoes(foto = null, veioDaGaleria = false) {
     resolucoesModal.classList.add("aberta");
     clearInterval(atualizadorResolucoes);
     carregarResolucoes();
-    atualizadorResolucoes = setInterval(carregarResolucoes, 2000);
+    atualizadorResolucoes = setInterval(carregarResolucoes, 4000);
 }
 document.getElementById("abrirResolucoes").onclick = function() {
     abrirBibliotecaResolucoes();
 };
-function fecharBibliotecaResolucoes() {
-    if (playerResolucaoAtivo) playerResolucaoAtivo.pause();
-    playerResolucaoAtivo = null;
-    voltarResolucoes();
+document.getElementById("fecharResolucoes").onclick = function() {
     resolucoesModal.classList.remove("aberta"); clearInterval(atualizadorResolucoes);
-    if (origemGaleriaFotos) {
-        galeriaModal.classList.add("aberta");
-        galeriaModal.scrollTop = scrollGaleriaFotos;
-    }
-    origemGaleriaFotos = false;
-}
-document.getElementById("fecharResolucoes").onclick = fecharBibliotecaResolucoes;
-document.getElementById("voltarGaleriaFotos").onclick = fecharBibliotecaResolucoes;
+};
 resolucoesModal.onclick = function(e) {
     if (e.target === resolucoesModal) document.getElementById("fecharResolucoes").click();
 };
@@ -1904,46 +1671,6 @@ botaoResetLimpo.onclick = async function() {
 };
 
 
-const fotoManualInput = document.getElementById("fotoManualInput");
-const enviarFotoIA = document.getElementById("enviarFotoIA");
-enviarFotoIA.onclick = function() {
-    fotoManualInput.value = "";
-    fotoManualInput.click();
-};
-fotoManualInput.onchange = async function() {
-    const arquivo = fotoManualInput.files[0];
-    if (!arquivo) return;
-    enviarFotoIA.disabled = true;
-    mensagemCamera.textContent = "📤 Preparando foto para a IA...";
-    let url;
-    try {
-        url = URL.createObjectURL(arquivo);
-        const img = new Image();
-        img.src = url;
-        await img.decode();
-        const canvas = document.createElement("canvas");
-        const escala = Math.min(1, 4096 / Math.max(img.naturalWidth, img.naturalHeight));
-        canvas.width = Math.max(1, Math.round(img.naturalWidth * escala));
-        canvas.height = Math.max(1, Math.round(img.naturalHeight * escala));
-        const ctx = canvas.getContext("2d");
-        ctx.fillStyle = "white";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const jpeg = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.95));
-        if (!jpeg) throw new Error("Não foi possível converter a imagem.");
-        const r = await fetch("/upload-foto", {method:"POST", headers:{"Content-Type":"image/jpeg", "X-Foto-Manual":"1"}, body:jpeg});
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.erro || "Falha no envio.");
-        mensagemCamera.textContent = "✅ Foto enviada. Acompanhe a análise e as resoluções.";
-        abrirBibliotecaResolucoes(d.nome);
-    } catch (e) {
-        mensagemCamera.textContent = "❌ " + e.message;
-    } finally {
-        if (url) URL.revokeObjectURL(url);
-        enviarFotoIA.disabled = false;
-    }
-};
-
 botaoTirarFoto.onclick = async function() {
 
     botaoTirarFoto.disabled = true;
@@ -2013,35 +1740,25 @@ async function carregarGaleria() {
             img.src = foto.url;
             img.alt = foto.nome;
             img.loading = "lazy";
-            const ampliar = document.createElement("button");
-            ampliar.type = "button";
-            ampliar.style.cssText = "display:block;width:100%;padding:0;background:transparent;border-radius:0;";
-            ampliar.setAttribute("aria-label", "Ampliar foto " + foto.nome);
-            ampliar.onclick = function() { visualizarResolucao(foto, "fotos"); };
-            ampliar.appendChild(img);
+            img.onclick = function() {
+                window.open(foto.url, "_blank");
+            };
 
             const info = document.createElement("div");
             info.className = "foto-info";
             info.textContent = foto.nome;
 
-            card.appendChild(ampliar);
+            card.appendChild(img);
             card.appendChild(info);
             const botaoResolucoes = document.createElement("button");
             botaoResolucoes.type = "button";
             botaoResolucoes.textContent = "📐 Ver resoluções desta foto";
             botaoResolucoes.style.cssText = "margin:8px;width:calc(100% - 16px);padding:10px;cursor:pointer;";
             botaoResolucoes.onclick = function() {
-                scrollGaleriaFotos = galeriaModal.scrollTop;
                 galeriaModal.classList.remove("aberta");
-                abrirBibliotecaResolucoes(foto.nome, true);
+                abrirBibliotecaResolucoes(foto.nome);
             };
             card.appendChild(botaoResolucoes);
-            const baixarFoto = document.createElement("a");
-            baixarFoto.href = "/galeria/baixar/" + encodeURIComponent(foto.nome);
-            baixarFoto.textContent = "⬇️ BAIXAR FOTO";
-            baixarFoto.setAttribute("download", foto.nome);
-            baixarFoto.style.cssText = "display:block;margin:8px;padding:12px;text-align:center;background:#238636;color:white;border-radius:8px;font-weight:bold;text-decoration:none;touch-action:manipulation;";
-            card.appendChild(baixarFoto);
             galeriaGrid.appendChild(card);
         });
 
@@ -2680,74 +2397,16 @@ def status_arquivo_esp(arquivo_id):
 # DOWNLOAD DO WAV
 # =========================================================
 
-def registrar_progresso_download(audio_id, dados, resposta, tamanho):
-    global download_audio_atual
-    if request.method != "GET" or resposta.status_code not in (200, 206) or tamanho <= 0:
-        return
-    if resposta.status_code == 206:
-        try:
-            unidade, faixa = resposta.headers["Content-Range"].split(" ", 1)
-            limites, total = faixa.split("/")
-            inicio, fim = map(int, limites.split("-"))
-            if unidade != "bytes" or int(total) != tamanho or not 0 <= inicio <= fim < tamanho:
-                return
-        except (KeyError, ValueError):
-            return
-    else:
-        inicio, fim = 0, tamanho - 1
-    agora = time.monotonic()
-    with lock:
-        if audios.get(audio_id) is not dados or dados.get("cancelado_reset"):
-            return
-        p = dados.get("progresso_download")
-        if p is None or p["total"] != tamanho or dados.get("recebido"):
-            p = {"total": tamanho, "faixas": [], "inicio": agora, "ultimo": agora,
-                 "bytes": 0, "retomadas": 0, "fim": None, "falha": False}
-            dados["progresso_download"] = p
-        elif agora - p["ultimo"] >= 30 or p["falha"]:
-            p["retomadas"] += 1
-        p["falha"] = False
-        p["ultimo"] = agora
-        faixas = []
-        for a, b in sorted(p["faixas"] + [(inicio, fim)]):
-            if faixas and a <= faixas[-1][1] + 1:
-                faixas[-1] = (faixas[-1][0], max(b, faixas[-1][1]))
-            else:
-                faixas.append((a, b))
-        p["faixas"] = faixas
-        p["bytes"] = sum(b - a + 1 for a, b in faixas)
-        download_audio_atual = audio_id
-
-
-@app.route("/api/progresso-download-audio")
-def api_progresso_download_audio():
-    with lock:
-        dados = audios.get(download_audio_atual)
-        if not dados or dados.get("cancelado_reset") or not dados.get("progresso_download"):
-            return jsonify(estado="aguardando")
-        p = dados["progresso_download"]
-        agora = time.monotonic()
-        confirmado = bool(dados.get("recebido"))
-        decorrido = max(0, (p["fim"] or agora) - p["inicio"])
-        enviados = p["total"] if confirmado else p["bytes"]
-        estado = ("confirmado" if confirmado else "interrompido" if p["falha"] or agora - p["ultimo"] >= 30
-                  else "confirmando" if enviados == p["total"] else "baixando")
-        return jsonify(estado=estado, audio_id=download_audio_atual, bytes=enviados,
-                       total=p["total"], porcentagem=round(100 * enviados / p["total"], 1),
-                       velocidade=p["bytes"] / max(1, p["ultimo"] - p["inicio"]),
-                       segundos=int(decorrido), retomadas=p["retomadas"])
-
-
 @app.route("/audio/<audio_id>", methods=["GET"])
 def baixar_audio(audio_id):
 
     with lock:
         dados = audios.get(audio_id)
 
-    if dados is None or dados.get("cancelado_reset"):
+    if dados is None:
 
         return jsonify({
-            "erro": "Áudio não encontrado ou cancelado pelo reset."
+            "erro": "Áudio não encontrado."
         }), 404
 
     caminho = dados["arquivo"]
@@ -2783,7 +2442,6 @@ def baixar_audio(audio_id):
     )
     resposta.headers["Accept-Ranges"] = "bytes"
     resposta.headers["Cache-Control"] = "no-store"
-    registrar_progresso_download(audio_id, dados, resposta, tamanho)
     return resposta
 
 
@@ -2810,11 +2468,8 @@ def audio_download_erro(audio_id):
             tentativas = int(dados.get("tentativas_recuperacao", 0)) + 1
             dados["tentativas_recuperacao"] = tentativas
             dados["recebido"] = False
-            if dados.get("progresso_download"):
-                dados["progresso_download"]["falha"] = True
-                dados["progresso_download"]["fim"] = None
 
-    if dados is None or dados.get("cancelado_reset"):
+    if dados is None:
         adicionar_log_esp32("AVISO", f"Recuperacao ignorada: audio antigo/inexistente {audio_id}.")
         return jsonify({"ok": False, "erro": "Audio antigo nao encontrado; descarte a pendencia no SD."}), 404
 
@@ -2878,8 +2533,6 @@ def audio_download_erro(audio_id):
         if eh_menu:
             with lock:
                 aguardando_resposta_menu = True
-                global menu_audio_ativo
-                menu_audio_ativo = audio_id
 
         adicionar_log_esp32(
             "INFO",
@@ -2962,46 +2615,25 @@ def limpar_logs():
 
 @app.route("/reset-limpo", methods=["POST"])
 def reset_limpo_esp32():
-    global esp_ws, reset_geracao, reset_pendente
-    global aguardando_resposta_menu, foto_sessao_atual, nome_foto_sessao_atual
-    global quantidade_exercicios_sessao, gabarito_rapido_disponivel
-    global texto_ultimo_gabarito, indice_audio_atual, id_audio_atual
+    global esp_ws
 
-    # Reset prioritario: nao depende do estado OCUPADO, do audio ou do WebSocket.
-    # Preserva as galerias e os arquivos no disco.
+    if not esp_esta_online():
+        return jsonify({"erro": "ESP32 está desconectada."}), 503
+
     with lock:
-        reset_geracao += 1
-        reset_pendente = True
-        aguardando_resposta_menu = False
-        exercicios_atuais.clear()
-        foto_sessao_atual = None
-        nome_foto_sessao_atual = None
-        quantidade_exercicios_sessao = 0
-        gabarito_rapido_disponivel = False
-        texto_ultimo_gabarito = None
-        audios_exercicios_sessao.clear()
-        indice_audio_atual = 0
-        id_audio_atual = None
-        # Impede que o firmware baixe novamente WAVs de sessoes anteriores.
-        for item in audios.values():
-            item["cancelado_reset"] = True
         socket_atual = esp_ws
 
-    atualizar_status_ia("AGUARDANDO", "⚪ IA AGUARDANDO", "Reset limpo: sessao e audios pendentes cancelados.")
-    adicionar_log_esp32("AVISO", "RESET LIMPO: sessao limpa; audios antigos bloqueados.")
+    if socket_atual is None:
+        return jsonify({"erro": "Canal da ESP32 não está disponível."}), 503
 
-    if socket_atual is not None:
-        try:
-            socket_atual.send("RESET_LIMPO")
-            with lock:
-                reset_pendente = False
-            adicionar_log_esp32("AVISO", "RESET_LIMPO enviado; aguardando reinicio/reconexao.")
-            return jsonify({"ok": True, "comando": "RESET_LIMPO", "pendente": True})
-        except Exception as erro:
-            adicionar_log_esp32("AVISO", f"ESP32 sem resposta ao reset; comando pendente para reconexao: {erro}")
+    try:
+        socket_atual.send("RESET_LIMPO")
+        adicionar_log_esp32("AVISO", "Comando RESET_LIMPO enviado para a ESP32.")
+    except Exception as erro:
+        print("ERRO AO ENVIAR RESET_LIMPO:", erro, flush=True)
+        return jsonify({"erro": "Falha ao enviar RESET_LIMPO para ESP32."}), 500
 
-    return jsonify({"ok": True, "comando": "RESET_LIMPO", "pendente": True,
-                    "aviso": "Servidor limpo; ESP32 recebera reset quando reconectar."})
+    return jsonify({"ok": True, "comando": "RESET_LIMPO"})
 
 
 @app.route("/tirar-foto", methods=["POST"])
@@ -3098,17 +2730,13 @@ def reenviar_audio_da_sessao(audio_id):
     global aguardando_resposta_menu
     with lock:
         dados = audios.get(audio_id)
-        if dados is None or dados.get("cancelado_reset"):
-            return False
         socket = esp_ws
     if not dados or not os.path.isfile(dados.get("arquivo", "")) or socket is None:
         return False
     try:
-        with lock:
-            global menu_audio_ativo
-            menu_audio_ativo = audio_id
-            aguardando_resposta_menu = True
         socket.send("NOVO_AUDIO_MENU|" + audio_id)
+        with lock:
+            aguardando_resposta_menu = True
         atualizar_status_ia("AUDIO_ENVIADO", "📤 REPETINDO EXERCÍCIO", "Reutilizando WAV anterior da sessão.")
         adicionar_log_esp32("OK", f"Reutilizando WAV {audio_id}; sem IA nem TTS.")
         return True
@@ -3117,127 +2745,22 @@ def reenviar_audio_da_sessao(audio_id):
         return False
 
 
-def pronunciar_setas(texto):
-    """Converte apenas setas explícitas, sem modificar vetores ou prosa."""
-    import re
-    mapa = {
-        '→': 'seta pra direita', '⇒': 'seta dupla pra direita',
-        '←': 'seta pra esquerda', '⇐': 'seta dupla pra esquerda',
-        '↔': 'seta pros dois lados', '⇔': 'seta dupla pros dois lados',
-        r'\rightarrow': 'seta pra direita', r'\to': 'seta pra direita',
-        r'\Rightarrow': 'seta dupla pra direita', r'\implies': 'seta dupla pra direita',
-        r'\leftarrow': 'seta pra esquerda', r'\Leftarrow': 'seta dupla pra esquerda',
-        r'\leftrightarrow': 'seta pros dois lados', r'\Leftrightarrow': 'seta dupla pros dois lados',
-        r'\iff': 'seta dupla pros dois lados',
-        r'\longrightarrow': 'seta pra direita', r'\Longrightarrow': 'seta dupla pra direita',
-        r'\longleftarrow': 'seta pra esquerda', r'\Longleftarrow': 'seta dupla pra esquerda',
-        r'\longleftrightarrow': 'seta pros dois lados', r'\Longleftrightarrow': 'seta dupla pros dois lados',
-        '->': 'seta pra direita', '=>': 'seta dupla pra direita', '<-': 'seta pra esquerda',
-        '<=>': 'seta dupla pros dois lados', '<->': 'seta pros dois lados',
-    }
-    padrao = '|'.join(re.escape(k) + (r'(?![A-Za-z])' if k.startswith('\\') else '') for k in sorted(mapa, key=len, reverse=True))
-    return re.sub(padrao, lambda m: ' ' + mapa[m.group()] + ' ', str(texto or ''))
-
-
 def preparar_texto_para_tts(texto):
     """Evita pronuncias ruins de diferenciais matematicos no TTS."""
     import re
-    texto = pronunciar_setas(texto)
-    # Dê di identifica o diferencial comum; dél fica reservado ao símbolo ∂.
+    texto = str(texto or "")
+    # Pronuncia convencional do guia: "del" identifica somente os diferenciais.
     # Nao alterar a escrita matematica da resolucao, apenas o texto para voz.
     for variavel, falado in (("theta", "teta"), ("teta", "teta"), ("θ", "teta"),
-                            ("x", "xis"), ("y", "ípsilon"), ("z", "zê"), ("r", "érre"),
-                            ("t", "tê"), ("u", "u"), ("v", "vê")):
+                            ("x", "xis"), ("y", "ipsilon"), ("z", "ze"), ("r", "erre"),
+                            ("t", "te"), ("u", "u"), ("v", "ve")):
         texto = re.sub(r'(?<![A-Za-z])d\s*' + re.escape(variavel) + r'(?![A-Za-z])',
-                       'dê di ' + falado, texto, flags=re.IGNORECASE)
+                       'del ' + falado, texto, flags=re.IGNORECASE)
     return texto
 
 
-def dividir_texto_tts(texto):
-    # Limite conservador por chamada, inclusive para caracteres UTF-8.
-    partes = []
-    restante = texto.strip()
-    while restante:
-        limite = min(len(restante), 1800)
-        while len(restante[:limite].encode("utf-8")) > 1800:
-            limite -= 1
-        if limite < len(restante):
-            corte = max(restante.rfind(" ", 0, limite + 1), restante.rfind("\n", 0, limite + 1))
-            if corte > 0:
-                limite = corte
-        partes.append(restante[:limite].strip())
-        restante = restante[limite:].lstrip()
-    return partes
-
-
-def inserir_pausas_passos(texto):
-    import re
-    # Reconhece o anuncio falado mesmo quando a IA omite os marcadores.
-    numeros = r"(?:\d+|zero|um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|primeiro|segundo|terceiro|quarto|quinto|sexto|sétimo|oitavo|nono|décimo)"
-    padrao = r"(?i)\bpasso\s+" + numeros + r"\b"
-    def ajustar(m):
-        numero = m.group(0)
-        titulo = m.group(1).strip(" \t:.,;—–-…")
-        titulo = re.sub(r'\[PAUSA_PASSO(?:_NUMERO|_TITULO)?\]', '', titulo, flags=re.I).strip(" \t:.,;—–-…")
-        cabecalho = re.match(padrao, numero).group(0)
-        return cabecalho + '... [PAUSA_PASSO_NUMERO] ' + (titulo + '... [PAUSA_PASSO_TITULO] ' if titulo else '')
-    # Linha de baixo / Escrever delimitam o titulo conforme o protocolo de narracao.
-    return re.sub(padrao + r'([^\n]*?)(?=\b(?:linha de baixo|escrever|passo\s+' + numeros + r')\b|\n|$)', ajustar, texto)
-
-
-def dividir_narracao_com_pausas(texto):
-    import re
-    partes = []
-    for bloco in re.split(r'(\[PAUSA_PASSO(?:_NUMERO|_TITULO)?\])', texto, flags=re.I):
-        marcador = bloco.upper()
-        if marcador == '[PAUSA_PASSO_NUMERO]':
-            partes.append(1)
-        elif marcador in ('[PAUSA_PASSO_TITULO]', '[PAUSA_PASSO]'):
-            partes.append(2)
-        else:
-            partes.extend(dividir_texto_tts(bloco.rstrip().rstrip(".…")))
-    return partes
-
-
-
-def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_final=None, velocidade_menu=1.0):
-    import tempfile
-    import wave
-    partes = [(parte, velocidade) for parte in dividir_narracao_com_pausas(texto)]
-    if texto_menu_final:
-        partes.extend((parte, velocidade_menu) for parte in dividir_texto_tts(texto_menu_final))
-    if not partes:
-        raise ValueError("Narração vazia")
-    try:
-        with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
-            with wave.open(destino, "wb") as final:
-                final.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-                for indice, (parte, velocidade_trecho) in enumerate(partes, 1):
-                    if progresso:
-                        progresso(indice, len(partes))
-                    if isinstance(parte, int):
-                        final.writeframes(b"\x00" * (16000 * parte))  # silencio PCM em segundos
-                        continue
-                    mp3 = os.path.join(pasta, "parte.mp3")
-                    wav = os.path.join(pasta, "parte.wav")
-                    fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
-                        voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade_trecho)
-                    fala.stream_to_file(mp3)
-                    subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn",
-                        "-acodec", "pcm_s16le", "-ar", "8000", "-ac", "1", wav],
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=True)
-                    with wave.open(wav, "rb") as trecho:
-                        final.writeframes(trecho.readframes(trecho.getnframes()))
-    except Exception:
-        if os.path.exists(destino):
-            os.remove(destino)
-        raise
-
-
-def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0, resolucao=False, texto_menu_final=None, velocidade_menu=1.0):
+def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0):
     global esp_ws, aguardando_resposta_menu
-    with lock:
-        geracao_inicio = reset_geracao
 
     texto = (texto or "").strip()
     texto = preparar_texto_para_tts(texto)
@@ -3261,29 +2784,63 @@ def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0, resolucao=False, 
         atualizar_status_ia("CRIANDO_AUDIO", "🟠 CRIANDO ÁUDIO...", "A resposta da IA está pronta. Agora estou transformando o texto em voz.")
         adicionar_log_esp32("INFO", "Criando voz da resposta da IA...")
 
-        def progresso(indice, total):
-            adicionar_log_esp32("INFO", f"Criando áudio da IA: parte {indice}/{total}.")
-        gerar_wav_tts(texto, caminho_wav, velocidade_efetiva(velocidade) if resolucao else velocidade, progresso,
-                      preparar_texto_para_tts(texto_menu_final) if texto_menu_final else None, velocidade_menu)
+        resposta_audio = openai_client.audio.speech.create(
+            model=OPENAI_TTS_MODEL,
+            voice=OPENAI_TTS_VOICE,
+            input=texto,
+            response_format="mp3",
+            speed=velocidade
+        )
+
+        resposta_audio.stream_to_file(caminho_mp3)
+
+        print(">>> IA TTS: MP3 CRIADO:", caminho_mp3, "<<<", flush=True)
+
+        comando_ffmpeg = [
+            FFMPEG,
+            "-y",
+            "-i", caminho_mp3,
+            "-vn",
+            "-acodec", "pcm_s16le",
+            "-ar", "8000",
+            "-ac", "1",
+            caminho_wav
+        ]
+
+        resultado = subprocess.run(
+            comando_ffmpeg,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60
+        )
+
+        try:
+            os.remove(caminho_mp3)
+        except Exception:
+            pass
+
+        if resultado.returncode != 0 or not os.path.exists(caminho_wav):
+            erro_ffmpeg = resultado.stderr.decode("utf-8", errors="ignore")
+            print(">>> IA TTS: ERRO FFMPEG <<<", flush=True)
+            print(erro_ffmpeg, flush=True)
+            adicionar_log_esp32("ERRO", "Falha convertendo voz da IA para WAV.")
+            return False
 
         tamanho_wav = os.path.getsize(caminho_wav)
 
         with lock:
-            if geracao_inicio != reset_geracao:
-                adicionar_log_esp32("AVISO", "Audio antigo descartado apos RESET LIMPO.")
-                return False
             audios[audio_id] = {
                 "arquivo": caminho_wav,
                 "recebido": False,
                 "criado": time.time(),
                 "menu": bool(menu),
                 "tipo_galeria": (
-                    "resolucao" if resolucao
+                    "resolucao" if float(velocidade) < 0.99
                     else ("menu" if menu else "ia")
                 ),
                 "titulo_galeria": (
                     "Resolução de exercício"
-                    if resolucao
+                    if float(velocidade) < 0.99
                     else ("Menu da foto" if menu else "Resposta da IA")
                 ),
                 "tentativas_recuperacao": 0
@@ -3294,17 +2851,8 @@ def criar_e_enviar_audio_ia(texto, menu=False, velocidade=1.0, resolucao=False, 
             adicionar_log_esp32("ERRO", "WebSocket da ESP32 indisponível para áudio da IA.")
             return False
 
-        with lock:
-            if geracao_inicio != reset_geracao:
-                audios[audio_id]["cancelado_reset"] = True
-                return False
         comando = ("NOVO_AUDIO_MENU|" if menu else "NOVO_AUDIO|") + audio_id
         print(f">>> WS PARA ESP32: {comando} <<<", flush=True)
-        if menu:
-            with lock:
-                global menu_audio_ativo
-                menu_audio_ativo = audio_id
-                aguardando_resposta_menu = True
         socket_atual.send(comando)
 
         print("================================", flush=True)
@@ -3353,9 +2901,9 @@ PROMPT_DITADO_EXERCICIO = (
     "= = sinal de igual; × = sinal de multiplicação vetorial quando for entre vetores, "
     "caso contrário sinal de multiplicação; · = sinal de multiplicação escalar entre vetores; "
     "÷ = sinal de divisão. Não omita sinais dentro de parênteses, frações ou resultados. "
-    "Pronuncie ∂ como dél, jamais derivada parcial. Pronuncie o diferencial comum d como dê di seguido da variável, nunca dél: dx = dê di xis, dy = dê di ípsilon, dz = dê di zê, dt = dê di tê, du = dê di u, inclusive em integrais, derivadas ordinárias e produtos de diferenciais. Reserve dél exclusivamente para ∂ (ou o comando LaTeX partial). Preserve a distinção em todas as variáveis. "
-    "Para cada fração, vertical ou escrita com / ou ⁄, diga: Fração, numerador, [expressão de cima], "
-    "denominador, [expressão de baixo], fim da fração. Nunca diga barra em uma fração. Preserve o sinal externo e os agrupamentos. Exemplo: -3/5 = sinal menos, fração, numerador três, denominador cinco, fim da fração. "
+    "Pronuncie ∂ como dél, jamais derivada parcial. "
+    "Para cada fração vertical diga: Fração, numerador, [expressão de cima], "
+    "denominador, [expressão de baixo], fim da fração. "
     "Leia parênteses como abre parênteses e fecha parênteses, expoentes como ao quadrado, "
     "ao cubo etc., e índices como subscrito xis, subscrito ípsilon, subscrito zê. "
     "REGRA OBRIGATÓRIA DE MAIÚSCULAS PARA TODAS AS LETRAS: sempre que uma letra "
@@ -3386,9 +2934,65 @@ os.makedirs(PASTA_TREINAMENTO, exist_ok=True)
 ARQUIVO_EXEMPLOS = os.path.join(PASTA_TREINAMENTO, "exemplos_aprovados.json")
 exemplos_lock = threading.RLock()
 
-PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. No bloco Resultado final, escreva somente o valor ou expressão resultante, sem repetir o nome, símbolo ou operação já calculada (integral, gradiente, rotacional, derivada etc.) nem o sinal de igual introdutório. Preserve unidades, constantes de integração, condições, identificação de múltiplas respostas e equações quando indispensáveis ao significado (por exemplo, soluções de equações ou funções implícitas). A regra vale para todas as matérias e exercícios e somente para o bloco final. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título. Retorne somente a resolução.'
+PADRAO_RESOLUCAO = (
+    "Resolva somente o exercício solicitado, em português brasileiro, com cálculos corretos. "
+    "FORMATO DA RESOLUÇÃO ESCRITA: texto Unicode legível, sem LaTeX ou Markdown matemático. "
+    "Use ², ³, ∂, ∇, ×, · e −. Escreva derivadas como ∂(expressão)/∂x. "
+    "Comece diretamente pela substituição nas operações solicitadas, sem repetir fórmula geral abstrata. "
+    "Quando houver rotacional e divergente, escreva OBRIGATORIAMENTE os títulos Rotacional e Divergente, cada um em sua própria linha antes dos respectivos cálculos. "
+    "REGRA DE CONCISÃO: em derivadas parciais simples de polinômios, faça a derivação mentalmente "
+    "e passe DIRETAMENTE da expressão de derivadas para a linha de subtração ou soma dos resultados. "
+    "No rotacional, para cada componente Rₓ, Rᵧ e R_z, use SOMENTE duas linhas: "
+    "primeiro a expressão com as duas derivadas parciais e depois a igualdade "
+    "com os resultados derivados e a simplificação final. "
+    "Exemplo: Rₓ = ∂(2xz+y²)/∂y − ∂(x²+2yz)/∂z; na linha seguinte Rₓ = 2y − 2y = 0. "
+    "NÃO escreva separadamente ∂(2xz+y²)/∂y = 0+2y nem ∂(x²+2yz)/∂z = 0+2y "
+    "quando as derivadas forem imediatas. "
+    "No divergente, quando as componentes Fₓ, Fᵧ e F_z já estiverem identificadas, "
+    "não repita os polinômios dentro das derivadas: escreva diretamente "
+    "∂Fₓ/∂x = parcelas = resultado, ∂Fᵧ/∂y = parcelas = resultado, "
+    "∂F_z/∂z = parcelas = resultado, cada um em sua linha. "
+    "Mostre obrigatoriamente as parcelas intermediárias, inclusive termos nulos quando existirem, "
+    "como ∂Fₓ/∂x = 2y + 0 = 2y; não abrevie diretamente para 2y. "
+    "Não coloque parênteses ao redor de Fₓ, Fᵧ ou F_z no numerador da derivada: "
+    "use ∂Fₓ/∂x, nunca ∂(Fₓ)/∂x. "
+    "Finalize com ∇·F = resultado final diretamente simplificado e ordenado "
+    "(ex.: ∇·F = 2x + 2y + 2z), sem escrever antes a soma em outra ordem. "
+    "Atenção: Fₓ sozinho NÃO é a derivada e Rₓ designa rotacional, nunca divergente. "
+    "Para exercícios de função potencial escalar, escreva OBRIGATORIAMENTE os títulos em linhas próprias e nesta ordem: Passo Integração em x; Passo Integração em y; Passo Verificação em z; Resultado final. " "Use o título geral Função potencial somente se não substituir esses quatro títulos. Adapte a variável da etapa se a integração começar por outra componente. "
+    "Nunca pule a operação de integração: após ∂φ/∂x = P, mostre φ = ∫(P) dx e só então a expressão integrada. "
+    "Quando determinar g(y,z) a partir de ∂g/∂y = Q, mostre g(y,z) = ∫(Q) dy antes do resultado. "
+    "Se houver integração em z, mostre a integral correspondente. Para integrais indefinidas, use ∫(expressão) dx, dy ou dz, sem INT{}{}. "
+    "Use φ ou ϕ de maneira consistente, respeitando a notação do enunciado; não omita constantes ou funções de integração. "
+    "EXCEÇÃO IMPORTANTE: para derivadas difíceis, regras do produto, cadeia, quociente, "
+    "derivadas implícitas, integrais ou manipulações não triviais, mantenha as etapas "
+    "intermediárias realmente necessárias para verificar a conta. "
+    "Não omita sinais, limites, substituições essenciais nem resultados. "
+    "Não use matrizes para rotacional se o cálculo direto for mais simples. "
+    "Para integrais definidas, use INT{inferior}{superior} conforme o formato do servidor. "
+    "Para integral de linha de campo conservativo, não refaça os itens anteriores: Passo Aplicação do teorema, Passo Substituição dos pontos e Resultado final uma vez no encerramento. Calcule os potenciais dos extremos separadamente e finalize diretamente com ∫_C F·dr = valor. "
+    "EM TODOS os tipos de exercícios, coloque Resultado final em linha própria imediatamente antes da última expressão conclusiva; uma única vez e nunca no meio da resolução. "
+    "Nos títulos das etapas, nunca use números, enumeração, hífen ou travessão: escreva exatamente Passo Integração em x, Passo Integração em y, Passo Verificação em z e Resultado final (uma vez só no encerramento), adaptando as variáveis ao exercício. Retorne SOMENTE a resolução escrita."
+)
 
-EXEMPLO_APROVADO = 'EXEMPLO DE ESTILO INTERMEDIÁRIO (não copie valores):\nPasso Integração em x\n∂φ/∂x = 2xy+z²\nφ = ∫(2xy+z²) dx = x²y+xz²+g(y,z)\nPasso Integração em y\n∂φ/∂y = x²+∂g/∂y = x²+2yz\n∂g/∂y = 2yz\ng(y,z) = ∫2yz dy = y²z+h(z)\nPasso Verificação em z\nφ = x²y+xz²+y²z+h(z)\n∂φ/∂z = 2xz+y²+h′(z) = 2xz+y²\nh′(z) = 0 ⇒ h(z) = C\nEscrever: Como ∇φ = F, o campo é conservativo.\nResultado final\nx²y+xz²+y²z+C'
+EXEMPLO_APROVADO = (
+    "EXEMPLO DE ESTILO COMPACTO, NÃO COPIE RESULTADOS PARA OUTROS EXERCÍCIOS.\n"
+    "Para F=(2xy+z², x²+2yz, 2xz+y²):\n"
+    "Rotacional\n"
+    "Rₓ = ∂(2xz+y²)/∂y − ∂(x²+2yz)/∂z\n"
+    "Rₓ = 2y − 2y = 0\n\n"
+    "Rᵧ = ∂(2xy+z²)/∂z − ∂(2xz+y²)/∂x\n"
+    "Rᵧ = 2z − 2z = 0\n\n"
+    "R_z = ∂(x²+2yz)/∂x − ∂(2xy+z²)/∂y\n"
+    "R_z = 2x − 2x = 0\n"
+    "∇×F = (0,0,0)\n\n"
+    "Divergente\n"
+    "∂Fₓ/∂x = 2y + 0 = 2y\n"
+    "∂Fᵧ/∂y = 0 + 2z = 2z\n"
+    "∂F_z/∂z = 2x + 0 = 2x\n"
+    "∇·F = 2x + 2y + 2z\n"
+    "Derivadas triviais são calculadas diretamente; mantenha passos para operações difíceis."
+)
 
 def carregar_exemplos_aprovados():
     with exemplos_lock:
@@ -3409,7 +3013,7 @@ def contexto_exemplos():
                       "\nErro a evitar: " + ex.get('erro', '')[:1200])
     return "\n\n".join(blocos)
 
-REGRA_COMPLETUDE_CURVAS = '\nREGRA DE COMPLETUDE GEOMÉTRICA (OBRIGATÓRIA): identifique todos os trechos da fronteira fechada, inclusive segmentos implícitos. Determine extremos e orientação; apresente-os uma única vez, preferencialmente nos títulos dos trechos. Confira internamente a continuidade e o fechamento, sem narrar essa conferência, salvo se solicitada. Preserve parametrizações, diferenciais, limites e todas as contribuições. Exemplo: para 0 ≤ x ≤ 1 e 0 ≤ y ≤ x², a fronteira anti-horária possui y=0 de (0,0) a (1,0), x=1 de (1,0) a (1,1), y=x² de (1,1) a (0,0). Não copie valores nem presuma três trechos em outros exercícios. Corrija trechos ausentes antes de entregar. Faça os cálculos auxiliares necessários sem resolver separadamente outros subitens.\n'
+REGRA_COMPLETUDE_CURVAS = '\nREGRA DE COMPLETUDE GEOMÉTRICA (OBRIGATÓRIA): em integrais de linha sobre fronteira\nfechada, identifique TODOS os trechos da fronteira, incluindo segmentos verticais\nou horizontais implícitos nos limites da região. Determine os vértices/pontos de\ninterseção e a orientação solicitada. Para cada trecho, escreva ponto inicial,\nponto final e parametrização; confira que o fim de um coincide com o início do\nseguinte e que o último termina no início do primeiro. Só depois integre e some\nTODAS as contribuições. Não considere uma curva fechada se houver lacuna.\nExemplo geométrico (não copie os valores para outros problemas): para\n0 ≤ x ≤ 1 e 0 ≤ y ≤ x², a fronteira possui TRÊS partes: y=0 de (0,0) a (1,0),\nx=1 de (1,0) a (1,1), e y=x² de (1,1) a (0,0), nesta ordem anti-horária.\nSe uma parte estiver ausente, a resposta está INCOMPLETA: corrija antes de\nentregar, mesmo que as integrais já feitas estejam certas. Em outros exercícios,\nreconstrua a geometria a partir da foto, sem assumir três trechos.\nEm itens isolados, faça todos os cálculos auxiliares necessários, mas não\nresolva separadamente outros subitens. Não presuma que itens anteriores foram feitos.\n'
 
 def garantir_titulo_resultado_final(resolucao):
     """Garante um único marcador audível antes da última expressão conclusiva."""
@@ -3423,10 +3027,6 @@ def garantir_titulo_resultado_final(resolucao):
         "revisao_insegura", "revisão insegura"
     )):
         return resolucao
-    # Preserva blocos finais existentes, inclusive resultados sem sinal de igual.
-    marcadores = [i for i, linha in enumerate(linhas) if re.fullmatch(r"\s*(?:#{1,4}\s*)?resultado\s+final\s*[:：.]?\s*", linha, re.I)]
-    if len(marcadores) == 1 and any(l.strip() for l in linhas[marcadores[0]+1:]):
-        return "\n".join(linhas).strip()
     # Remove somente títulos isolados; mantém expressões e cálculos intactos.
     linhas = [linha for linha in linhas if not re.fullmatch(
         r"\s*(?:#{1,4}\s*)?resultado\s+final\s*[:：.]?\s*", linha, re.I
@@ -3445,7 +3045,7 @@ def garantir_titulo_resultado_final(resolucao):
     return "\n".join(linhas + ["", "Resultado final", ultima]).strip()
 
 
-def resolver_texto_aprovado(numero, imagem_url, arquivo_base_id=None):
+def executar_resolucao_padronizada(numero, imagem_url, arquivo_base_id=None):
     """Fluxo único para laboratório e exercícios escritos enviados pela ESP32."""
     conteudo = [{'type': 'input_text', 'text': (
         f'Leia a imagem e resolva SOMENTE o exercício {numero}.\n' +
@@ -3464,7 +3064,13 @@ def resolver_texto_aprovado(numero, imagem_url, arquivo_base_id=None):
         input=[{'role':'user','content':[
             {'type':'input_text','text':(
                 'Revise esta resolução comparando-a à FOTO ORIGINAL. ' + REGRA_COMPLETUDE_CURVAS + ' Corrija erros matemáticos, '
-                'sinais, limites e resultados. Complete somente etapas essenciais ausentes. Preserve fórmulas, substituições, parametrizações, diferenciais, primitivas e avaliação dos limites. Agrupe aritmética simples e cancelamentos; retire explicações que repetem fórmulas e resultados duplicados. Não expanda uma resolução correta apenas para detalhar operações evidentes. A revisão deve respeitar o padrão intermediário objetivo. '
+                'sinais, limites e resultados. Elimine fórmulas preparatórias redundantes, '
+                'repetições do lado esquerdo e passos sem operação matemática nova. '
+                'Não omita passos indispensáveis para verificar a conta, mas corte passos triviais. '
+                'Inclua os títulos Rotacional e Divergente quando ambas as operações forem solicitadas. Para função potencial, separe OBRIGATORIAMENTE em Passo Integração em x, Passo Integração em y, Passo Verificação em z e Resultado final (adapte variáveis ao caso). Mostre cada integral indefinida explicitamente (por exemplo φ = ∫(2xy+z²) dx) ANTES do resultado integrado; mostre também g(y,z) = ∫(2yz) dy quando aplicável. Não pule integrais. '
+                'No rotacional, cada componente simples deve ter apenas a linha com as duas derivadas '
+                'e a linha seguinte com os resultados e a subtração, sem derivadas individuais. '
+                'No divergente, use ∂Fₓ/∂x = parcelas = resultado (ex.: 2y + 0 = 2y), ∂Fᵧ/∂y e ∂F_z/∂z analogamente; mostre os termos nulos. Não use parênteses em torno de Fₓ, Fᵧ ou F_z: nunca ∂(Fₓ)/∂x. Resultado ∇·F diretamente ordenado, sem repetir soma desordenada. Não confunda com Rₓ do rotacional. '
                 'Não use LaTeX ou comandos como frac, partial, nabla; somente texto Unicode legível. '
                 'Preserve o método mais simples e a notação legível. '
                 'Se não puder conferir a matemática, responda somente REVISAO_INSEGURA. '
@@ -3479,62 +3085,11 @@ def resolver_texto_aprovado(numero, imagem_url, arquivo_base_id=None):
 
     escrita = garantir_titulo_resultado_final(escrita)
 
-    return escrita
-
-
-def marcar_pontuacao_narracao(linha):
-    import re
-    # O prefixo Escrever: e um comando de ditado, nao parte do conteudo.
-    prefixo = re.match(r'^Escrever\s*:', linha, flags=re.I)
-    inicio = linha[:prefixo.end()] if prefixo else ''
-    corpo = linha[len(inicio):]
-    mapa = {',': ' VIRGULA_ORIGINAL ', ';': ' PONTO_VIRGULA_ORIGINAL ', ':': ' DOIS_PONTOS_ORIGINAL '}
-    return inicio + re.sub(r'[,;:]', lambda m: mapa[m.group()], corpo)
-
-
-def restaurar_pontuacao_narracao(texto):
-    import re
-    mapa = {'VIRGULA_ORIGINAL': 'vírgula', 'PONTO_VIRGULA_ORIGINAL': 'ponto e vírgula', 'DOIS_PONTOS_ORIGINAL': 'dois pontos'}
-    return re.sub(r'PONTO_VIRGULA_ORIGINAL|DOIS_PONTOS_ORIGINAL|VIRGULA_ORIGINAL',
-                  lambda m: mapa[m.group().upper()], texto, flags=re.I)
-
-
-def numerar_passos_para_narracao(linhas):
-    import re
-    saida = []
-    numero = 0
-    for linha in linhas:
-        final = bool(re.match(r'^(?:Passo\s+\d+\s*[-–—:]?\s*)?Resultado final\s*:?$', linha, re.I))
-        etapa = final or bool(re.match(r'^(?:Passo\b|\d+[.)]\s|Rotacional\s*:?$|Divergente\s*:?$|Função potencial\s*:?$)', linha, re.I))
-        if etapa:
-            numero += 1
-            descricao = re.sub(r'^(?:Passo\s*(?:\d+)?\s*[-–—:]?\s*|\d+[.)]\s*)', '', linha, flags=re.I)
-            saida.append(f'ANUNCIO_ETAPA_{numero}_FIM ' + ('Resultado final' if final else descricao))
-        else:
-            saida.append(linha)
-    if saida and not numero:
-        saida.insert(0, 'ANUNCIO_ETAPA_1_FIM Desenvolvimento')
-        numero = 1
-    return saida, numero
-
-
-def restaurar_anuncios_passos(texto, total):
-    import re
-    padrao = r'ANUNCIO_ETAPA_(\d+)_FIM'
-    encontrados = [int(n) for n in re.findall(padrao, texto, flags=re.I)]
-    if encontrados != list(range(1, total + 1)):
-        raise ValueError('Narração não preservou todos os anúncios dos passos; tente gerar novamente.')
-    nomes = ['zero', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez']
-    return re.sub(padrao, lambda m: 'Passo ' + (nomes[int(m[1])] if int(m[1]) < len(nomes) else m[1]), texto, flags=re.I)
-
-
-def narrar_texto_aprovado(escrita):
     # A narração acompanha a resolução escrita, linha por linha, sem alterar a matemática.
     # As quebras são enumeradas para reduzir a chance de a IA pular a locução de transição.
     linhas_escritas = [linha.strip() for linha in escrita.splitlines() if linha.strip()]
-    linhas_escritas, total_passos = numerar_passos_para_narracao(linhas_escritas)
     escrita_para_narrar = "\n".join(
-        f"LINHA {indice}: {marcar_pontuacao_narracao(pronunciar_setas(_formatar_integral_interna(linha, modo='voz')))}" for indice, linha in enumerate(linhas_escritas, 1)
+        f"LINHA {indice}: {linha}" for indice, linha in enumerate(linhas_escritas, 1)
     )
     terceira = openai_client.responses.create(model=OPENAI_MODEL,
         input=[{'role':'user','content':[{'type':'input_text','text':(
@@ -3542,24 +3097,13 @@ def narrar_texto_aprovado(escrita):
             'Cada LINHA numerada corresponde a uma linha visual da imagem. Não fale os números '
             'de identificação LINHA 1, LINHA 2 etc. Antes de CADA linha depois da primeira, '
             'diga exatamente Linha de baixo. Inclusive antes de um novo título ou resultado. '
-            'Preserve literalmente cada token ANUNCIO_ETAPA_N_FIM recebido (N é o número original), exatamente uma vez e na ordem original. Não escreva Passo nem o número por extenso junto ao token: o código fará isso. Insira [PAUSA_PASSO_NUMERO] imediatamente depois do token e [PAUSA_PASSO_TITULO] depois do título. Fale os títulos Rotacional e Divergente quando aparecerem. Após anunciar o número de cada Passo, insira [PAUSA_PASSO_NUMERO], depois leia o título completo e insira [PAUSA_PASSO_TITULO] antes de continuar com os cálculos. Exemplo: Passo um [PAUSA_PASSO_NUMERO] Calcular o rotacional [PAUSA_PASSO_TITULO]. Se não houver título, insira somente [PAUSA_PASSO_NUMERO]. Não use esses marcadores em outras linhas nem os pronuncie. '
-            'Nas linhas iniciadas por Escrever:, pronuncie Escrever, faça uma pequena pausa e leia integralmente a explicação. Não pronuncie dois pontos nem acrescente parênteses ao marcador. Nessas linhas, Escrever substitui Linha de baixo, inclusive quando não forem a primeira linha. Nas demais linhas mantenha as regras anteriores. '
-            'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Pronuncie também cada vírgula escrita nas explicações em linguagem natural, inclusive quando separar ideias na mesma linha. Preserve literalmente cada marcador VIRGULA_ORIGINAL recebido; nunca omita esse marcador nem o substitua por pausa. Não fale vírgulas acrescentadas apenas para cadência da narração. '
-            'Preserve obrigatoriamente cada marcador VIRGULA_ORIGINAL, PONTO_VIRGULA_ORIGINAL e DOIS_PONTOS_ORIGINAL literalmente, na posição original, sem traduzir, omitir ou duplicar. O código fará a pronúncia desses marcadores. Não confunda os dois pontos do identificador LINHA ou do comando Escrever com a pontuação do conteúdo. Não acrescente marcadores para pontuação de cadência. Exemplo: Para x=0 DOIS_PONTOS_ORIGINAL y=0 PONTO_VIRGULA_ORIGINAL x=2 deve conservar ambos os marcadores. ' 
-            'Leia literalmente as descrições de setas já presentes: seta pra direita, seta dupla pra direita, seta pra esquerda, seta dupla pra esquerda, seta pros dois lados e seta dupla pros dois lados. Nunca substitua essas descrições por implica, implica em, equivale ou tende a. Preserve palavras comuns da explicação quando não representarem setas. '
+            'Fale os títulos Rotacional e Divergente quando aparecerem. '
             'Leia todos os sinais: + como sinal mais, − ou - como sinal menos, '
             '= como sinal de igual, × como sinal de multiplicação vetorial quando aplicável, '
             '· como sinal de multiplicação escalar quando aplicável e ÷ como sinal de divisão. '
-            'Pronuncie ∂ como dél, NUNCA derivada parcial. Pronuncie o diferencial comum d como dê di seguido da variável, nunca dél: dx = dê di xis, dy = dê di ípsilon, dz = dê di zê, dt = dê di tê, du = dê di u, inclusive em integrais, derivadas ordinárias e produtos de diferenciais. Reserve dél exclusivamente para ∂ (ou o comando LaTeX partial). Preserve a distinção em todas as variáveis. '
+            'Pronuncie ∂ como dél, NUNCA derivada parcial. '
             'Para cada fração diga Fração, numerador, conteúdo de cima, denominador, '
             'conteúdo de baixo, fim da fração, preservando cada sinal em ambos. '
-            'Esta regra vale igualmente para frações verticais, LaTeX e frações escritas com / ou ⁄. '
-            'As fórmulas podem estar em LaTeX validado: interprete cada comando frac com seus dois grupos completos, inclusive aninhados, partial como dél, e os expoentes e subscritos com seus agrupamentos. Nunca leia os nomes dos comandos ou as chaves de LaTeX. '
-            'Nunca pronuncie barra nem dividido por quando a barra representar uma fração. '
-            'Exemplos: 3/2 = fração, numerador três, denominador dois, fim da fração; '
-            '−1/10 = sinal menos, fração, numerador um, denominador dez, fim da fração. '
-            'Respeite a precedência e os agrupamentos do numerador e denominador, inclusive frações aninhadas. '
-            'Não altere barras que não representem frações matemáticas. '
             'Leia ( como abre parênteses, ) como fecha parênteses, ² como ao quadrado, '
             '³ como ao cubo, x como xis, y como ípsilon, z como zê. '
             'Regra obrigatória para TODAS as letras: pronuncie explicitamente maiúsculo '
@@ -3569,10 +3113,7 @@ def narrar_texto_aprovado(escrita):
             'subscrito xis; Rₓ = érre maiúsculo subscrito xis; Rᵧ = érre maiúsculo '
             'subscrito ípsilon; R_z = érre maiúsculo subscrito zê; X = xis maiúsculo; '
             'x = xis. Para ∇ diga sinal de gradiente. '
-            'Leia integrais definidas como integral de limite inferior até limite superior, preservando ambos; nunca fale INT ou chaves da marcação interna. '
-            'No bloco Resultado final, leia somente o resultado escrito, sem acrescentar o nome da operação, a fórmula inicial ou sinal de igual que não esteja escrito. Preserve todas as informações indispensáveis presentes. '
             'Não acrescente explicações, justificativas, contas nem palavras introdutórias. '
-            'Leia todos os termos e sinais de cada linha, inclusive zeros e cancelamentos. Nunca resuma. '
             'Não diga Pula linha nem Próxima linha. Sem Markdown ou LaTeX. '
             'Responda SOMENTE o texto que será falado. '
             'EXEMPLO DE LEITURA: Rₓ = 6y − 4y = 2y vira '
@@ -3586,21 +3127,13 @@ def narrar_texto_aprovado(escrita):
     narracao = (terceira.output_text or '').strip()
     if not narracao:
         raise ValueError('A IA não produziu o texto para áudio.')
-    import re
-    narracao = restaurar_anuncios_passos(narracao, total_passos)
-    narracao = restaurar_pontuacao_narracao(narracao)
-    return inserir_pausas_passos(pronunciar_setas(narracao))
-
-
-def executar_resolucao_padronizada(numero, imagem_url, arquivo_base_id=None):
-    escrita = resolver_texto_aprovado(numero, imagem_url, arquivo_base_id)
-    return escrita, narrar_texto_aprovado(escrita)
+    return escrita, narracao
 
 # =========================================================
 # IA - ANALISA SOMENTE A FOTO NOVA RECEBIDA DA ESP32
 # =========================================================
 
-def analisar_foto_nova_com_ia(caminho, nome, manual=False):
+def analisar_foto_nova_com_ia(caminho, nome):
     global exercicios_atuais, foto_sessao_atual, nome_foto_sessao_atual, quantidade_exercicios_sessao, gabarito_rapido_disponivel, texto_ultimo_gabarito, audios_exercicios_sessao, indice_audio_atual, id_audio_atual
 
     if openai_client is None:
@@ -3671,14 +3204,11 @@ def analisar_foto_nova_com_ia(caminho, nome, manual=False):
                 quantidade_exercicios_sessao = 0
                 gabarito_rapido_disponivel = False
             adicionar_log_esp32("AVISO", "IA não encontrou exercício legível na foto.")
-            if manual and not esp_esta_online():
-                atualizar_status_ia("AGUARDANDO", "⚪ IA AGUARDANDO", "Nenhum exercício legível na foto manual.")
-                return
             criar_e_enviar_audio_ia(
                 "Não consegui detectar nenhum exercício legível nesta imagem. "
                 "Aguarde trinta segundos sem apertar o botão. Depois, tire outra foto.",
                 menu=False,
-                velocidade=1.0
+                velocidade=1.4
             )
             return
 
@@ -3707,9 +3237,6 @@ def analisar_foto_nova_com_ia(caminho, nome, manual=False):
         with lock:
             # A transcrição serve apenas para contar/montar o menu.
             # A resolução usará novamente a FOTO ORIGINAL.
-            global menu_audio_ativo, aguardando_resposta_menu
-            menu_audio_ativo = None
-            aguardando_resposta_menu = False
             exercicios_atuais = exercicios
             audios_exercicios_sessao.clear()
             indice_audio_atual = 0
@@ -3751,15 +3278,12 @@ def analisar_foto_nova_com_ia(caminho, nome, manual=False):
 
         texto_menu = identificacao + texto_menu_exercicios(exercicios, incluir_gabarito=gabarito_disponivel)
 
-        if not manual or esp_esta_online():
-            criar_e_enviar_audio_ia(texto_menu, menu=True, velocidade=1.0)
-        else:
-            atualizar_status_ia("AGUARDANDO", "⚪ IA AGUARDANDO", "Foto manual identificada; acompanhe a galeria de resoluções.")
+        criar_e_enviar_audio_ia(texto_menu, menu=True, velocidade=1.4)
 
         # Recurso EXTRA: só inicia depois do fluxo principal preparar o menu.
         # Não altera status_ia, esp_ws, áudios nem variáveis da sessão.
         if GERAR_RESOLUCOES_AUTOMATICAS:
-            iniciar_resolucoes_em_segundo_plano(caminho, nome, exercicios, manual=manual)
+            iniciar_resolucoes_em_segundo_plano(caminho, nome, exercicios)
 
 
     except Exception as erro:
@@ -3807,21 +3331,6 @@ def _partes_matematicas(linha):
             partes.append(("texto", linha[inicio:inicio+4]))
             pos = inicio + 4
     return partes
-
-
-def _formatar_integral_interna(linha, modo='visual'):
-    partes = []
-    for tipo, valor in _partes_matematicas(linha):
-        if tipo == 'texto':
-            partes.append(valor)
-        else:
-            inferior, superior = valor
-            if modo == 'voz':
-                partes.append('integral de ' + inferior + ' até ' + superior + ' ' if inferior or superior else 'integral ')
-            else:
-                limites = [v.translate(str.maketrans({'²': '^2', '³': '^3', '−': '-'})) for v in (inferior, superior)]
-                partes.append(r'$\int_{' + limites[0] + '}^{' + limites[1] + '}$')
-    return ''.join(partes)
 
 
 def _svg_resolucao(titulo, conteudo):
@@ -3872,20 +3381,16 @@ def _svg_resolucao(titulo, conteudo):
 # IMAGENS MATEMÁTICAS PNG (sem MathJax no navegador)
 # Requer matplotlib no requirements.txt do Render.
 # =========================================================
-_trava_render_png = threading.Lock()
-
-def _latex_para_imagem(escrita, titulo, destino, linhas_validadas=None):
+def _latex_para_imagem(escrita, titulo, destino):
     """Formata o texto revisado em linhas LaTeX e renderiza com mathtext.
-    Se a conversão falhar, tenta novamente; nunca publica fallback sem formatação.
+    Se a conversão falhar, desenha o texto original em PNG sem perder conteúdo.
     """
     import matplotlib
     matplotlib.use('Agg')
-    from matplotlib.figure import Figure
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from PIL import Image
+    import matplotlib.pyplot as plt
     import re
+    from matplotlib.font_manager import FontProperties
 
-    originais = [v.strip() for v in escrita.splitlines() if v.strip()]
     # Conversão dedicada: NÃO pede nova solução, apenas transcrição visual.
     pedido = (
         'Converta a resolução a seguir em linhas para renderização matemática. '
@@ -3895,216 +3400,217 @@ def _latex_para_imagem(escrita, titulo, destino, linhas_validadas=None):
         'Use \\frac{\\partial(...)}{\\partial y} para derivadas parciais, '
         'frações verticais \\frac{a}{b}, \\nabla, \\times, \\cdot, '
         'expoentes ^{2} e subscritos _{x}. '
-        r'OBRIGATÓRIO: represente TODAS as frações matemáticas com \frac{numerador}{denominador}, inclusive numéricas, algébricas, derivadas, primitivas, limites e resultados intermediários e finais. Nunca deixe / ou ⁄ como operador de fração em MAT. Exemplos: 3/2 vira \frac{3}{2}; -1/10 vira -\frac{1}{10}; t^2/2 vira \frac{t^{2}}{2}. Preserve precedência, sinais e agrupamentos; não simplifique nem recalcule. Revise todas as linhas MAT antes de responder. '
         'Não use \\begin, \\end, \\left, \\right, \\text, alinhamentos, '
         'delimitadores $ ou \\[. '
         'Mathtext do matplotlib será usado, portanto produza comandos simples. '
         'Não agrupe operações de linhas distintas. '
-        'Toda linha iniciada por Escrever: deve ser TXT, preservada literalmente, inclusive os dois pontos. '
-        'Preserve os títulos existentes como TXT, sem criar outros. Não invente cálculos nem omita linhas. Preserve os títulos específicos de cada assunto, acrescentando numeração apenas na apresentação visual. Preserve como TXT os quatro títulos Passo Integração em x, Passo Integração em y, Passo Verificação em z e Resultado final, quando presentes; não transforme títulos em MAT. Preserve TODAS as linhas de integração, incluindo integrais indefinidas ∫(expressão) dx, dy ou dz, usando o comando int no LaTeX. Preserve o título Função potencial como TXT. '
+        'Nunca numere títulos de etapas e não use hífen ou travessão após Passo. Preserve como TXT os quatro títulos Passo Integração em x, Passo Integração em y, Passo Verificação em z e Resultado final, quando presentes; não transforme títulos em MAT. Preserve TODAS as linhas de integração, incluindo integrais indefinidas ∫(expressão) dx, dy ou dz, usando o comando int no LaTeX. Preserve o título Função potencial como TXT. '
         'Em derivadas de componentes, represente F_x, F_y, F_z diretamente no numerador: '
         r'use \frac{\partial F_x}{\partial x}, NUNCA \frac{\partial(F_x)}{\partial x}; '
         'não adicione parênteses que não existam no texto original. '
         'Para INT{a}{b}, escreva \\int_{a}^{b}. '
-        'Cada linha original numerada deve gerar exatamente uma linha com o mesmo número, no formato 1 MAT: ... ou 1 TXT: ... . Não acrescente títulos nem combine linhas. Preserve títulos e texto existentes. RESOLUÇÃO ORIGINAL:\n' + '\n'.join(f'{i} {v}' for i,v in enumerate(originais,1))
+        'RESOLUÇÃO ORIGINAL:\n' + escrita[:16000]
     )
-    from matplotlib.mathtext import MathTextParser
-    parser = MathTextParser('agg')
-    motivo = ''
-    for tentativa in range(3):
-        try:
-            resposta = openai_client.responses.create(model=OPENAI_MODEL,
-                input=[{'role':'user','content':[{'type':'input_text','text':pedido +
-                    '\nClassifique como MAT toda linha de cálculo, inclusive fórmulas com frações. '
-                    'Use \\frac também para derivadas. Não use barras de divisão em MAT. '
-                    'Para texto misturado com fórmulas, use MAT com palavras em \\mathrm{...} e espaços escapados. '
-                    'Corrija os erros da tentativa anterior: ' + motivo}]}])
-            convertidas = {}
-            for linha in (resposta.output_text or '').splitlines():
-                m = re.fullmatch(r"\s*(\d+)\s+(MAT|TXT):\s*(.+)", linha)
-                if not m: raise ValueError('Formato de linha inválido')
-                i = int(m.group(1))
-                if i in convertidas: raise ValueError('Linha duplicada')
-                convertidas[i] = ('math' if m.group(2)=='MAT' else 'text', m.group(3).strip().strip('$'))
-            if set(convertidas) != set(range(1, len(originais)+1)):
-                raise ValueError('Conversão incompleta')
-            itens = []
-            for i, original in enumerate(originais, 1):
-                tipo, valor = convertidas[i]
-                titulo_ou_prosa = bool(re.match(r'^(?:Escrever\s*:|Passo\b|Resultado final\b|Rotacional\s*:?$|Divergente\s*:?$|Função potencial\s*:?$)', original, re.I))
-                if titulo_ou_prosa:
-                    tipo, valor = 'text', original
-                if tipo == 'text':
-                    valor = original
-                    if not titulo_ou_prosa and (re.search(r'[/⁄∂∫=]', original)):
-                        raise ValueError(f'Linha {i}: expressão matemática classificada como TXT')
-                else:
-                    if re.search(r'[/⁄]', valor):
-                        raise ValueError(f'Linha {i}: barra residual em fórmula')
-                    if re.search(r'[/⁄]', original) and r'\frac' not in valor:
-                        raise ValueError(f'Linha {i}: fração ausente')
-                    with _trava_render_png:
-                        parser.parse('$'+valor+'$', dpi=110)
-                itens.append((tipo, valor))
-            break
-        except Exception as erro:
-            motivo = str(erro)[:1000]
-            print(f'Conversão matemática {tentativa+1}/3: {motivo}', flush=True)
-    else:
-        raise ValueError('Não foi possível validar a formatação matemática: ' + motivo)
-    def desenhar(itens):
-        from matplotlib.lines import Line2D
+    resposta = openai_client.responses.create(model=OPENAI_MODEL,
+        input=[{'role':'user','content':[{'type':'input_text','text':pedido}]}])
+    bruto = (resposta.output_text or '').strip()
+    itens = []
+    for linha in bruto.splitlines():
+        linha = linha.strip()
+        if linha.startswith('MAT:'):
+            itens.append(('math', linha[4:].strip().strip('$')))
+        elif linha.startswith('TXT:'):
+            itens.append(('text', linha[4:].strip()))
+    # Remove enumeração automática dos títulos de etapas no PNG.
+    # Não altera expressões matemáticas nem números de exercícios.
+    import re as _re_cabecalhos
+    itens = [
+        (tp, _re_cabecalhos.sub(r'^\s*(?:\d+\s*[.)]\s*|Passo\s*[-–—:]\s*)',
+                                 lambda m: 'Passo ' if m.group(0).lstrip().lower().startswith('passo') else 'Passo ',
+                                 vl, count=1) if tp == 'text' and
+         _re_cabecalhos.match(r'^\s*(?:\d+\s*[.)]\s*|Passo\s*[-–—:]\s*)', vl) and
+         _re_cabecalhos.search(r'integração|integracao|verificação|verificacao|substituição|substituicao|simplificação|simplificacao|aplicação|aplicacao', vl, _re_cabecalhos.I)
+         else vl)
+        for tp, vl in itens
+    ]
+    if not itens:
+        raise ValueError('Conversão matemática sem linhas válidas.')
+    # Título obrigatório na imagem quando a resolução realmente calcula potencial.
+    # A conversão em LaTeX pode omitir títulos, por isso a inserção é feita no PNG.
+    import re as _re_pot
+    potencial = bool(_re_pot.search(r'(?:[φϕ]|\\(?:var)?phi)', escrita)) and bool(
+        _re_pot.search(r'(?:[∂∫]|\\(?:partial|int)|função potencial|funcao potencial)', escrita, _re_pot.I))
+    # A integral de linha pode USAR phi sem estar CALCULANDO a funcao potencial.
+    # Nao inserir automaticamente etapas de integracao no exercicio 1c.
+    potencial = potencial and bool(_re_pot.search(
+        r'(?:g\s*\(\s*y\s*,\s*z\s*\)|h\s*\(\s*z\s*\)|Passo\s+Integra[cç][aã]o|\\int\s*\(?\s*2xy)',
+        escrita, _re_pot.I))
+    if potencial:
+        tem_titulo = any(tipo == 'text' and _re_pot.search(r'fun[cç][aã]o\s+potencial|potencial\s+escalar', valor, _re_pot.I) for tipo, valor in itens)
+        if not tem_titulo:
+            itens.insert(0, ('text', 'Função potencial'))
+
+    # Organiza as etapas uma única vez, sem interpretar resultados
+    # intermediários como se fossem o resultado final.
+    if potencial:
+        import re as _re_etapas
+
+        def _normalizar_titulo(valor):
+            return _re_etapas.sub(r"[^a-z0-9]", "", valor.lower().translate(
+                str.maketrans("áàâãéêíóôõúç", "aaaaeeiooouc")))
+
+        def _etapa_textual(tipo, valor):
+            if tipo != 'text':
+                return None
+            t = _normalizar_titulo(valor)
+            if 'integracaoemx' in t: return 1
+            if 'integracaoemy' in t: return 2
+            if 'verificacaoemz' in t: return 3
+            if t in ('resultadofinal', 'resultado', 'resultadofinal:'): return 4
+            return None
+
+        # Remove TODOS os títulos das etapas recebidos do modelo.
+        # Isso impede títulos duplicados ou fora de ordem.
+        limpos = [(tp, vl) for tp, vl in itens if _etapa_textual(tp, vl) is None]
+        titulos = {
+            1: 'Passo Integração em x',
+            2: 'Passo Integração em y',
+            3: 'Passo Verificação em z',
+            4: 'Resultado final',
+        }
+
+        def _detectar_etapa(tipo, valor):
+            if tipo != 'math':
+                return None
+            t = _re_etapas.sub(r'\s+', '', valor.lower())
+            # A detecção das etapas não classifica a função potencial
+            # completa como resultado, pois ela também pode surgir no meio.
+            if ('partial' in t or '∂' in t) and ('partialz' in t or '∂z' in t) and ('phi' in t or 'φ' in t or 'ϕ' in t):
+                return 3
+            if ('h' in t and ('prime' in t or "'" in t)) or ('h(z)' in t and '=c' in t):
+                return 3
+            if ('g(' in t or 'partialg' in t or '∂g' in t) and ('partialy' in t or '∂y' in t or 'dy' in t):
+                return 2
+            if ('phi' in t or 'φ' in t or 'ϕ' in t) and ('partialx' in t or '∂x' in t or ('int' in t and 'dx' in t)):
+                return 1
+            return None
+
+        # O último cálculo com phi(x,y,z) = ... é o resultado final.
+        # Nunca marca como resultado final um cálculo intermediário.
+        pos_final = None
+        for i, (tp, vl) in enumerate(limpos):
+            if tp == 'math':
+                t = _re_etapas.sub(r'\s+', '', vl.lower())
+                if ('phi(x,y,z)' in t or 'φ(x,y,z)' in t or 'ϕ(x,y,z)' in t) and '=' in t and 'partial' not in t and '∂' not in t:
+                    pos_final = i
+
+        # As etapas são posicionadas pelo primeiro cálculo que lhes pertence.
+        marcadores = {}
+        for i, (tp, vl) in enumerate(limpos):
+            etapa = _detectar_etapa(tp, vl)
+            if etapa in (1, 2, 3) and etapa not in marcadores:
+                marcadores[etapa] = i
+        if pos_final is not None:
+            marcadores[4] = pos_final
+        if marcadores:
+            organizados = []
+            # Cada título é inserido uma única vez, na posição calculada.
+            for i, item in enumerate(limpos):
+                for etapa in (1, 2, 3, 4):
+                    if marcadores.get(etapa) == i:
+                        organizados.append(('text', titulos[etapa]))
+                organizados.append(item)
+            itens = organizados
+        else:
+            itens = limpos
+
+    # Insere os títulos no próprio PNG, independentemente de a IA esquecê-los.
+    # Detecta a notação matemática (R_x, R_y, R_z, nabla cross/dot,
+    # derivadas de F_x/F_y/F_z) e não inventa seções para outros exercícios.
+    def classificar_secao(tipo, valor):
         import re
-        linhas = []
-        numero = 0
+        t = valor.strip().replace('\\', '')
+        t = re.sub(r'\s+', '', t).lower()
+        if tipo == 'text':
+            if t in ('rotacional', 'rotacional:', 'cálculodorotacional'):
+                return 'Rotacional'
+            if t in ('divergente', 'divergente:', 'divergência', 'divergência:'):
+                return 'Divergente'
+        # Os resultados de rotacional têm R_x/R_y/R_z ou nabla x F.
+        if re.match(r'^r(?:_[{]?[xyz][}]?|[ₓᵧz])\s*=', t) or ('nabla' in t and 'times' in t):
+            return 'Rotacional'
+        if ('nabla' in t and 'cdot' in t) or ('∇' in t and '·' in t):
+            return 'Divergente'
+        if ('partial' in t or '∂' in t) and re.search(r'f(?:_[{]?[xyz][}]?|[ₓᵧz])', t):
+            return 'Divergente'
+        return None
+
+    secoes = {classificar_secao(tipo, valor) for tipo, valor in itens}
+    if 'Rotacional' in secoes and 'Divergente' in secoes:
+        organizados = []
+        secao_atual = None
         for tipo, valor in itens:
-            valor = valor.strip()
-            if not valor:
+            secao = classificar_secao(tipo, valor)
+            if tipo == 'text' and secao in ('Rotacional', 'Divergente'):
+                # Título original será substituído pelo título padronizado.
+                if secao != secao_atual:
+                    organizados.append(('text', secao))
+                    secao_atual = secao
                 continue
-            final = tipo == 'text' and bool(re.match(r'^(?:Passo\s+\d+\s*[-–—:]?\s*)?Resultado final\s*:?$', valor, re.I))
-            etapa = tipo == 'text' and (final or bool(re.match(r'^(?:Passo\b|\d+[.)]\s|Rotacional\s*:?$|Divergente\s*:?$|Função potencial\s*:?$)', valor, re.I)))
-            if etapa:
-                numero += 1
-                descricao = re.sub(r'^(?:Passo\s*(?:\d+)?\s*[-–—:]?\s*|\d+[.)]\s*)', '', valor, flags=re.I)
-                valor = f'Passo {numero} — ' + ('Resultado final' if final else descricao)
-                linhas.append(('final' if final else 'etapa', valor))
+            if secao and secao != secao_atual:
+                organizados.append(('text', secao))
+                secao_atual = secao
+            organizados.append((tipo, valor))
+        itens = organizados
+
+    def desenhar(itens, fallback=False):
+        # Ajusta altura à quantidade de linhas; nenhuma fórmula vira código no HTML.
+        n = min(len(itens), 240)
+        fig = plt.figure(figsize=(13, max(3.5, 1.0 + n * .65)), dpi=145,
+                         facecolor='#ffffff')
+        fig.text(.045, .985, titulo, fontsize=22, fontweight='bold', va='top', color='#17233a')
+        passo = .90 / max(n, 1)
+        for i, (tipo, conteudo) in enumerate(itens[:n]):
+            y = .94 - i * passo
+            if not conteudo:
+                continue
+            if tipo == 'math' and not fallback:
+                fig.text(.045, y, '$' + conteudo + '$', fontsize=16, va='top', color='#111827')
             else:
-                linhas.append((tipo, valor))
-        if linhas and not any(t in ('etapa', 'final') for t, v in linhas):
-            linhas.insert(0, ('etapa', 'Passo 1 — Desenvolvimento'))
-        altura = 1.15 + sum(.85 if t in ('etapa', 'final') else .65 for t, v in linhas)
-        fig = Figure(figsize=(13, max(3.5, altura)), dpi=110, facecolor='white')
-        FigureCanvasAgg(fig)
-        altura = max(3.5, altura)
-        fig.text(.045, 1-.20/altura, titulo, fontsize=22, fontweight='bold', va='top', color='#17233a')
-        pos = .95
-        em_final = False
-        try:
-            for tipo, conteudo in linhas:
-                if tipo in ('etapa', 'final'):
-                    y = 1-pos/altura
-                    fig.add_artist(Line2D([.045,.955], [y,y], transform=fig.transFigure, color='#9ca3af', linewidth=1))
-                    fig.text(.045, y-.13/altura, conteudo, fontsize=17, fontweight='bold', va='top', color='#17233a')
-                    em_final = tipo == 'final'
-                    pos += .85
-                else:
-                    caixa = dict(boxstyle='square,pad=0.25', facecolor='white', edgecolor='#17233a') if em_final else None
-                    texto = ('$' + conteudo + '$' if tipo == 'math' and 'INT{' not in conteudo else _formatar_integral_interna(conteudo))
-                    fig.text(.055, 1-pos/altura, texto, fontsize=16 if tipo == 'math' else 14, va='top', color='#111827', fontfamily='DejaVu Sans', bbox=caixa)
-                    pos += .65
-            fig.savefig(temporario, format='png', dpi=110, facecolor='white', transparent=False)
-        finally:
-            fig.clear()
-    temporario = destino + "." + uuid.uuid4().hex + ".tmp"
-    def validar():
-        with Image.open(temporario) as im:
-            im.load()
-            if im.mode == "RGBA" and im.getchannel("A").getextrema() != (255, 255):
-                raise ValueError("PNG com transparência inesperada")
-            if im.width < 100 or im.height < 100:
-                raise ValueError("PNG com dimensões inválidas")
-        os.replace(temporario, destino)
+                fig.text(.045, y, conteudo, fontsize=14, va='top', color='#111827',
+                         fontfamily='DejaVu Sans')
+        fig.savefig(destino, dpi=145, facecolor='white', bbox_inches='tight', pad_inches=.25)
+        plt.close(fig)
     try:
-        with _trava_render_png:
-            desenhar(itens)
-            validar()
-        if linhas_validadas is not None:
-            linhas_validadas.extend(valor for tipo, valor in itens)
-    finally:
-        if os.path.exists(temporario):
-            os.remove(temporario)
+        desenhar(itens)
+    except Exception:
+        # Sem fórmula invisível: em caso de LaTeX inválido, PNG legível em Unicode.
+        try:
+            plt.close('all')
+        except Exception:
+            pass
+        desenhar([('text', linha) for linha in escrita.splitlines()], fallback=True)
     return destino
 
 
-def _criar_png_resolucao(escrita, titulo, prefixo='treinador', linhas_validadas=None):
+def _criar_png_resolucao(escrita, titulo, prefixo='treinador'):
     nome = f'{prefixo}_{uuid.uuid4().hex[:12]}.png'
     destino = os.path.join(PASTA_RESOLUCOES, nome)
-    _latex_para_imagem(escrita, titulo, destino, linhas_validadas)
+    _latex_para_imagem(escrita, titulo, destino)
     return '/resolucoes/' + nome
 
 
-# Fonte compartilhada entre galeria e áudio, por foto e subitem.
-_resolucoes_compartilhadas = {}
-_travas_resolucoes = {}
-
-def obter_resolucao_compartilhada(nome, numero, imagem_url, arquivo_base_id, indice):
-    chave = (nome, str(numero).strip().upper())
-    with resolucoes_lock:
-        trava = _travas_resolucoes.setdefault(chave, threading.Lock())
-    with trava:
-        registro = _resolucoes_compartilhadas.get(chave)
-        if registro is None:
-            escrita = resolver_texto_aprovado(numero, imagem_url, arquivo_base_id)
-            registro = {'escrita': escrita, 'imagem': None}
-            _resolucoes_compartilhadas[chave] = registro
-        if registro['imagem'] is None:
-            linhas_validadas = []
-            registro['imagem'] = _criar_png_resolucao(registro['escrita'], f'Exercício {numero}',
-                prefixo=f'{os.path.splitext(nome)[0]}__{indice:02d}', linhas_validadas=linhas_validadas)
-            registro['escrita'] = '\n'.join(linhas_validadas)
-        return registro['escrita']
-
-
-def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
-    velocidade = velocidade_efetiva(0.55)
-    # Geração exclusiva da galeria; não envia comandos à ESP32.
-    import tempfile
-    import wave
-    texto = preparar_texto_para_tts(narrar_texto_aprovado(escrita))
-    if not texto.strip():
-        raise ValueError("Narração vazia")
-    partes = dividir_narracao_com_pausas(texto)
-    audio_id = uuid.uuid4().hex[:12]
-    caminho_wav = os.path.join(AUDIO_DIR, audio_id + ".wav")
-    try:
-        with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
-            with wave.open(caminho_wav, "wb") as final:
-                final.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-                for indice, parte in enumerate(partes, 1):
-                    with _trava_audio_individual:
-                        _estados_audio_individual[imagem_nome] = {"estado": "gerando", "progresso": f"{indice}/{len(partes)}"}
-                    if isinstance(parte, int):
-                        final.writeframes(b"\x00" * (16000 * parte))  # silencio PCM em segundos
-                        continue
-                    mp3 = os.path.join(pasta, "parte.mp3")
-                    wav = os.path.join(pasta, "parte.wav")
-                    try:
-                        fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
-                            voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade)
-                        fala.stream_to_file(mp3)
-                    except Exception as erro:
-                        raise RuntimeError(f"API de áudio, parte {indice}/{len(partes)}: {type(erro).__name__} (HTTP {getattr(erro, 'status_code', None) or 'indisponível'})") from erro
-                    resultado = subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn",
-                        "-acodec", "pcm_s16le", "-ar", "8000", "-ac", "1", wav],
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-                    if resultado.returncode:
-                        raise RuntimeError(f"FFmpeg falhou na parte {indice}: " + resultado.stderr.decode(errors="replace")[-350:])
-                    with wave.open(wav, "rb") as trecho:
-                        final.writeframes(trecho.readframes(trecho.getnframes()))
-        with lock:
-            audios[audio_id] = {"arquivo": caminho_wav, "recebido": False,
-                "criado": time.time(), "menu": False, "tipo_galeria": "resolucao",
-                "titulo_galeria": f"Exercício {numero} - {nome}",
-                "imagem_resolucao": imagem_nome,
-                "tentativas_recuperacao": 0}
-    except Exception:
-        if os.path.exists(caminho_wav):
-            os.remove(caminho_wav)
-        raise
-    return audio_id
-
-
-def iniciar_resolucoes_em_segundo_plano(caminho, nome, exercicios, manual=False):
+def iniciar_resolucoes_em_segundo_plano(caminho, nome, exercicios):
     if openai_client is None or not exercicios:
         return
     job_id = uuid.uuid4().hex[:12]
     with resolucoes_lock:
         resolucoes_jobs[job_id] = {"foto": nome, "estado": "aguardando", "total": len(exercicios), "concluidos": 0}
     threading.Thread(target=_gerar_resolucoes_extras,
-                     args=(job_id, caminho, nome, [dict(e) for e in exercicios], manual), daemon=True).start()
+                     args=(job_id, caminho, nome, [dict(e) for e in exercicios]), daemon=True).start()
 
 
-def _gerar_resolucoes_extras(job_id, caminho, nome, exercicios, manual=False):
+def _gerar_resolucoes_extras(job_id, caminho, nome, exercicios):
     # Não mexer nas variáveis globais da sessão principal.
     with resolucoes_semaforo:
         with resolucoes_lock:
@@ -4116,8 +3622,72 @@ def _gerar_resolucoes_extras(job_id, caminho, nome, exercicios, manual=False):
                 numero = str(exercicio.get("numero", i))
                 enunciado = str(exercicio.get("enunciado", ""))
                 try:
-                    escrita = obter_resolucao_compartilhada(nome, numero, "data:image/jpeg;base64," + foto_b64,
-                                                  material_base_file_id, i)
+                    resposta = openai_client.responses.create(
+                        model=OPENAI_MODEL,
+                        input=[{"role": "user", "content": [
+                            {"type": "input_text", "text": (
+                                "Resolva APENAS o exercício " + numero + " da foto, passo a passo, em português. "
+                                + REGRA_COMPLETUDE_CURVAS + " "
+                                "REGRA DE ESCOPO: não repita resoluções de letras anteriores (a, b etc.), mesmo que estejam na mesma questão. "
+                                "Use resultados anteriores somente como dados, sem refazer rotacional, divergente ou encontrar novamente a função potencial. "
+                                "Se a letra pedir integral de linha de campo conservativo com função potencial conhecida, "
+                                "mostre apenas: Passo Aplicação do teorema; ∫_C F·dr = φ(B) − φ(A); "
+                                "Passo Substituição dos pontos; cálculo separado de φ(B) e φ(A); "
+                                "Resultado final; ∫_C F·dr = valor. "
+                                "O título Resultado final aparece uma única vez e a última linha contém só a expressão e o valor simplificado, "
+                                "sem repetir φ(B) − φ(A) ou reordenar contas. "
+                                "Obrigatório em qualquer exercício: título Resultado final uma vez, em linha própria antes da última expressão. "
+                                "Confira a FOTO ORIGINAL e use o enunciado identificado apenas como apoio: " + enunciado + ". "
+                                "Coloque os títulos Rotacional e Divergente em linhas separadas antes de cada seção, SOMENTE quando solicitadas no exercício atual. Para exercícios que PEDEM CALCULAR função potencial, divida a resolução com os títulos Passo Integração em x, Passo Integração em y, Passo Verificação em z e Resultado final, adaptando variáveis conforme necessário. Ao integrar, escreva explicitamente φ = ∫(expressão) dx antes do resultado integrado; faça o mesmo para g(y,z) = ∫(expressão) dy e integrais seguintes quando necessárias. Nunca pule a integral que gera uma função. Se o rotacional envolver derivadas parciais simples, escreva cada componente em duas linhas: a expressão das duas derivadas e, logo abaixo, a subtração dos resultados (ex.: Rₓ = 2y − 2y = 0). Não crie linhas para derivadas individuais triviais. Não numere títulos nem use traços entre Passo e a descrição; escreva Passo Integração em x, Passo Integração em y, Passo Verificação em z e Resultado final uma única vez no encerramento quando aplicável. Para o divergente, se Fₓ, Fᵧ e F_z já estiverem identificadas, escreva ∂Fₓ/∂x = parcelas = resultado, ∂Fᵧ/∂y = parcelas = resultado, ∂F_z/∂z = parcelas = resultado (ex.: 2y + 0 = 2y), mostrando os termos nulos e sem repetir polinômios inteiros. Não use parênteses em Fₓ/Fᵧ/F_z: escreva ∂Fₓ/∂x e nunca ∂(Fₓ)/∂x. Escreva ∇·F uma única vez, com o resultado já ordenado e simplificado. Nunca use Rₓ para divergente. Em cálculos difíceis, preserve etapas essenciais. "
+                                "Se o exercício estiver ilegível ou faltarem dados, explique a limitação; não invente valores. "
+                                "Escreva em texto simples Unicode, sem Markdown, LaTeX, frac, partial ou nabla. REGRA OBRIGATÓRIA: "
+                                "toda integral definida deve ser escrita no formato INT{limite inferior}{limite superior}, "
+                                "por exemplo INT{y²}{1} INT{0}{1−x} 1 dz dx. "
+                                "NUNCA use integrais com limites Unicode colados, como ∫ᵧ²¹. "
+                                "Coloque fórmulas longas em linhas separadas. Use ², ³ e frações como (a)/(b). "
+                                "Na resposta final, escreva somente a expressão matemática e seu valor, "
+                                "sem acrescentar palavras como cubo, cúbico, unidades cúbicas ou traduções estrangeiras. "
+                                "Use exclusivamente português brasileiro no texto explicativo."
+                            )},
+                            {"type": "input_image", "image_url": "data:image/jpeg;base64," + foto_b64}
+                        ]}]
+                    )
+                    conteudo = (resposta.output_text or "").strip()
+                    if not conteudo:
+                        raise ValueError("A IA retornou resolução vazia")
+                    # Auditoria independente: impede curvas fechadas incompletas.
+                    auditoria = openai_client.responses.create(
+                        model=OPENAI_MODEL,
+                        input=[{"role": "user", "content": [
+                            {"type": "input_text", "text": (
+                                "AUDITORIA MATEMÁTICA INDEPENDENTE do exercício " + numero + ". "
+                                + REGRA_COMPLETUDE_CURVAS +
+                                "Compare a solução com a FOTO ORIGINAL e com o enunciado. "
+                                "Verifique cada trecho de curva, orientação, integrais e resultado. "
+                                "Se faltar trecho, CORRIJA a resolução INTEIRA, mostrando-o e "
+                                "recalculando a soma. Não altere o escopo do subitem. "
+                                "Se a solução estiver correta, devolva-a sem mudanças matemáticas. "
+                                "Preserve texto Unicode, títulos sem numeração, INT{inferior}{superior} "
+                                "para integrais definidas e Resultado final uma única vez. "
+                                "Em todo exercício, use Resultado final uma única vez, antes da última expressão. "
+                                "Não use Markdown nem LaTeX. Responda SOMENTE a resolução revisada. "
+                                "ENUNCIADO IDENTIFICADO: " + enunciado +
+                                "\nRESOLUÇÃO A AUDITAR:\n" + conteudo
+                            )},
+                            {"type": "input_image", "image_url": "data:image/jpeg;base64," + foto_b64}
+                        ]}]
+                    )
+                    revisada = (auditoria.output_text or "").strip()
+                    if not revisada:
+                        raise ValueError("Auditoria matemática retornou texto vazio")
+                    conteudo = garantir_titulo_resultado_final(revisada)
+                    # Remove sufixos de unidade redundantes em outros idiomas na resposta final.
+                    import re
+                    conteudo = re.sub(r"(?im)(?<=\d)\s+(?:куб(?:ических)?|cubic\s+units?)\s*$", "", conteudo)
+                    # Imagem PNG de matemática, com frações verticais.
+                    # Mantém o prefixo da foto para o filtro da galeria.
+                    _criar_png_resolucao(conteudo, f'Exercício {numero}',
+                                        prefixo=f'{os.path.splitext(nome)[0]}__{i:02d}')
                 except Exception as erro:
                     print(f'GALERIA RESOLUCOES: erro no exercício {numero}: {erro!r}', flush=True)
                 finally:
@@ -4133,54 +3703,6 @@ def _gerar_resolucoes_extras(job_id, caminho, nome, exercicios, manual=False):
                     resolucoes_jobs.pop(next(iter(resolucoes_jobs)))
 
 
-_trava_audio_individual = threading.Lock()
-_estados_audio_individual = {}
-_fila_audio_individual = threading.Semaphore(1)
-
-def _audio_existente(imagem_nome):
-    with lock:
-        return next((aid for aid, info in audios.items()
-                     if info.get("imagem_resolucao") == imagem_nome and os.path.isfile(info.get("arquivo") or "")), None)
-
-def _processar_audio_individual(imagem_nome, escrita, numero, foto):
-    with _fila_audio_individual:
-        with _trava_audio_individual:
-            _estados_audio_individual[imagem_nome] = {"estado": "gerando"}
-        try:
-            aid = _audio_existente(imagem_nome) or criar_audio_simulacao(escrita, numero, foto, imagem_nome)
-            with _trava_audio_individual:
-                _estados_audio_individual[imagem_nome] = {"estado": "pronto"}
-        except Exception as erro:
-            app.logger.exception("Áudio individual: falha na geração")
-            with _trava_audio_individual:
-                _estados_audio_individual[imagem_nome] = {"estado": "erro", "erro": str(erro)[:500] if isinstance(erro, RuntimeError) else f"Falha: {type(erro).__name__}. Consulte os logs do Render."}
-
-def _solicitar_audio_individual(imagem_nome):
-    with _trava_audio_individual:
-        aid = _audio_existente(imagem_nome)
-        if aid:
-            return {"estado": "pronto", "url": f"/api/audios/{aid}/arquivo"}
-        estado = _estados_audio_individual.get(imagem_nome, {}).get("estado")
-        if estado in ("aguardando", "gerando"):
-            return {"estado": estado}
-        with resolucoes_lock:
-            registros = list(_resolucoes_compartilhadas.items())
-        for (foto, numero), registro in registros:
-            if os.path.basename(registro.get("imagem") or "") == imagem_nome:
-                _estados_audio_individual[imagem_nome] = {"estado": "aguardando"}
-                threading.Thread(target=_processar_audio_individual, args=(imagem_nome, registro["escrita"], numero, foto), daemon=True).start()
-                return {"estado": "aguardando"}
-        raise LookupError("Resolução original indisponível. Gere novamente a resolução.")
-
-@app.route("/api/resolucoes/audio/<nome>", methods=["POST"])
-def audio_individual_resolucao(nome):
-    if os.path.basename(nome) != nome or not nome.lower().endswith((".png", ".svg")):
-        return jsonify({"erro": "Nome inválido"}), 400
-    try:
-        return jsonify(_solicitar_audio_individual(nome))
-    except LookupError as erro:
-        return jsonify({"erro": str(erro)}), 404
-
 @app.route("/api/resolucoes", methods=["GET"])
 def api_resolucoes():
     foto = request.args.get("foto", "").strip()
@@ -4194,19 +3716,8 @@ def api_resolucoes():
     arquivos.sort(key=lambda n: os.path.getmtime(os.path.join(PASTA_RESOLUCOES, n)), reverse=True)
     with resolucoes_lock:
         jobs = [dict(j) for j in resolucoes_jobs.values() if not foto or j.get("foto") == foto][-10:]
-        disponiveis = {os.path.basename(r.get("imagem") or "") for r in _resolucoes_compartilhadas.values()}
-    with lock:
-        mapa_audio = {info.get("imagem_resolucao"): f"/api/audios/{aid}/arquivo"
-                      for aid, info in audios.items() if os.path.isfile(info.get("arquivo") or "")}
-    with _trava_audio_individual:
-        estados = dict(_estados_audio_individual)
     return jsonify({"foto": foto or None,
-                    "imagens": [{"nome": n, "url": "/resolucoes/" + n,
-                                 "audio_url": mapa_audio.get(n),
-                                 "audio_estado": "pronto" if n in mapa_audio else (estados.get(n, {}).get("estado") if estados.get(n, {}).get("estado") in ("aguardando", "gerando", "erro") else "disponivel" if n in disponiveis else "indisponivel"),
-                                 "audio_erro": estados.get(n, {}).get("erro"),
-                                 "audio_progresso": estados.get(n, {}).get("progresso"),
-                                 "audio_disponivel": n in disponiveis or n in mapa_audio} for n in arquivos],
+                    "imagens": [{"nome": n, "url": "/resolucoes/" + n} for n in arquivos],
                     "jobs": jobs})
 
 
@@ -4233,13 +3744,6 @@ def arquivo_resolucao(nome):
 
 @app.route("/upload-foto", methods=["POST"])
 def upload_foto():
-    manual = request.headers.get("X-Foto-Manual") == "1"
-    if manual and openai_client is None:
-        return jsonify({"erro": "OPENAI_API_KEY não configurada."}), 503
-    if manual:
-        with lock:
-            if status_ia.get("estado") != "AGUARDANDO":
-                return jsonify({"erro": "Sistema ocupado. Aguarde ou finalize a operação atual."}), 409
     dados = request.get_data(cache=False)
 
     if not dados:
@@ -4286,15 +3790,9 @@ def upload_foto():
 
 
     # A IA é disparada SOMENTE por esta foto nova já salva e validada.
-    if manual:
-        with lock:
-            if status_ia.get("estado") != "AGUARDANDO":
-                os.remove(caminho)
-                return jsonify({"erro": "Sistema ocupado."}), 409
-            atualizar_status_ia("LENDO_FOTO", "🟣 IA LENDO A FOTO...", "Foto manual recebida.")
     threading.Thread(
         target=analisar_foto_nova_com_ia,
-        args=(caminho, nome, manual),
+        args=(caminho, nome),
         daemon=True
     ).start()
 
@@ -4341,13 +3839,6 @@ def api_galeria():
         return jsonify({"erro": "Falha ao listar galeria."}), 500
 
 
-@app.route("/galeria/baixar/<nome>", methods=["GET"])
-def baixar_foto_galeria(nome):
-    if not nome.lower().endswith((".jpg", ".jpeg")):
-        return jsonify({"erro": "Formato de foto inválido."}), 404
-    return send_from_directory(PASTA_GALERIA, nome, as_attachment=True, download_name=nome)
-
-
 @app.route("/galeria/<path:nome>", methods=["GET"])
 def arquivo_galeria(nome):
     return send_from_directory(PASTA_GALERIA, nome)
@@ -4360,7 +3851,7 @@ def arquivo_galeria(nome):
 def websocket_esp32(ws):
     global aguardando_resposta_menu, foto_sessao_atual, nome_foto_sessao_atual, quantidade_exercicios_sessao, gabarito_rapido_disponivel, texto_ultimo_gabarito, indice_audio_atual, id_audio_atual
 
-    global esp_ws, reset_pendente
+    global esp_ws
 
     print(
         "================================",
@@ -4385,16 +3876,7 @@ def websocket_esp32(ws):
 
     try:
 
-        # Um reset pedido offline tem prioridade sobre qualquer trabalho anterior.
-        with lock:
-            enviar_reset = reset_pendente
-        if enviar_reset:
-            with lock:
-                reset_pendente = False
-            ws.send("RESET_LIMPO")
-            adicionar_log_esp32("AVISO", "RESET_LIMPO pendente enviado na reconexao.")
-        else:
-            ws.send("SERVIDOR_OK")
+        ws.send("SERVIDOR_OK")
 
         while True:
 
@@ -4421,12 +3903,6 @@ def websocket_esp32(ws):
                         partes_log[2]
                     )
 
-                continue
-
-            if mensagem in ("RESET_LIMPO_OK", "RESET_OK"):
-                with lock:
-                    reset_pendente = False
-                adicionar_log_esp32("OK", "ESP32 confirmou reset limpo.")
                 continue
 
             # PING
@@ -4470,13 +3946,9 @@ def websocket_esp32(ws):
 
                     with lock:
 
-                        if audio_id in audios and audios[audio_id].get("cancelado_reset"):
-                            continue
                         if audio_id in audios:
 
                             audios[audio_id]["recebido"] = True
-                            if audios[audio_id].get("progresso_download"):
-                                audios[audio_id]["progresso_download"]["fim"] = time.monotonic()
                             audios[audio_id]["tentativas_recuperacao"] = 0
 
                     print(
@@ -4503,8 +3975,6 @@ def websocket_esp32(ws):
 
                 with lock:
                     dados_audio = audios.get(audio_id)
-                    if dados_audio is not None and dados_audio.get("cancelado_reset"):
-                        continue
                     eh_menu = bool(dados_audio.get("menu", False)) if dados_audio else False
 
                     if dados_audio is not None:
@@ -4528,41 +3998,7 @@ def websocket_esp32(ws):
                 continue
 
             # ESCOLHA DE EXERCICIO PELOS CLIQUES
-            elif mensagem.startswith(("CLIQUES|", "ESCOLHA_CONFIRMADA|")):
-                if mensagem.startswith("ESCOLHA_CONFIRMADA|"):
-                    partes_escolha = mensagem.split("|")
-                    if len(partes_escolha) != 4 or not partes_escolha[2].isdigit() or not partes_escolha[3]:
-                        adicionar_log_esp32("ERRO", "Pacote de escolha inválido.")
-                        continue
-                    _, audio_id, numero_cliques, token = partes_escolha
-                    chave = (audio_id, token)
-                    with lock:
-                        duplicado = chave in escolhas_recebidas
-                        dados = audios.get(audio_id)
-                        valido = bool(dados and not dados.get("cancelado_reset"))
-                        menu_valido = valido and audio_id == menu_audio_ativo and aguardando_resposta_menu
-                        if not duplicado:
-                            escolhas_recebidas[chave] = time.time()
-                            if len(escolhas_recebidas) > 2000:
-                                escolhas_recebidas.pop(next(iter(escolhas_recebidas)))
-                            if valido:
-                                dados["reproduzido"] = True
-                                dados["reproduzido_em"] = time.time()
-                    try:
-                        ws.send("ACK_ESCOLHA|" + token)
-                    except Exception as erro:
-                        adicionar_log_esp32("AVISO", f"ACK falhou; ESP32 poderá repetir: {erro}")
-                    if duplicado:
-                        adicionar_log_esp32("INFO", "Escolha repetida; ACK reenviado sem executar novamente.")
-                        continue
-                    adicionar_log_esp32("OK", f"Registro após reconexão: áudio {audio_id} reproduzido; janela de 15 s encerrada; {numero_cliques} clique(s) salvo(s) no SD.")
-                    if not menu_valido:
-                        if valido and not dados.get("menu"):
-                            atualizar_status_ia("AGUARDANDO", "⚪ IA AGUARDANDO", "Áudio reproduzido. Aguardando nova foto.")
-                        else:
-                            adicionar_log_esp32("AVISO", "Escolha recebida, mas menu não está ativo ou expirou.")
-                        continue
-                    mensagem = "CLIQUES|" + numero_cliques
+            elif mensagem.startswith("CLIQUES|"):
                 partes = mensagem.split("|", 1)
                 try:
                     quantidade = int(partes[1]) if len(partes) == 2 else 0
@@ -4692,7 +4128,7 @@ def websocket_esp32(ws):
                                 texto_ultimo_gabarito = texto_gabarito
                             texto_com_menu = (texto_gabarito + " Agora você pode escolher novamente. "
                                 + texto_menu_exercicios(opcoes, incluir_gabarito=True, atual=-1))
-                            audio_gabarito = criar_e_enviar_audio_ia(texto_com_menu, menu=True, velocidade=1.0)
+                            audio_gabarito = criar_e_enviar_audio_ia(texto_com_menu, menu=True, velocidade=1.4)
                             if audio_gabarito:
                                 with lock:
                                     global indice_audio_atual, id_audio_atual
@@ -4771,10 +4207,10 @@ def websocket_esp32(ws):
                         )
                         tipo_exercicio = (resposta_tipo.output_text or "ESCRITA").strip().upper()
                         eh_objetiva = "OBJETIVA" in tipo_exercicio
-                        velocidade_audio = 1.0 if eh_objetiva else 0.55
+                        velocidade_audio = 1.2 if eh_objetiva else 1.0
                         adicionar_log_esp32(
                             "INFO",
-                            f"Exercício {numero}: {'OBJETIVA' if eh_objetiva else 'ESCRITA'}; áudio {velocidade_efetiva(velocidade_audio) if not eh_objetiva else velocidade_audio}x."
+                            f"Exercício {numero}: {'OBJETIVA' if eh_objetiva else 'ESCRITA'}; áudio {velocidade_audio}x."
                         )
 
                         conteudo_ia = [
@@ -4824,12 +4260,9 @@ def websocket_esp32(ws):
                             )
                             resolucao = (resposta.output_text or "").strip()
                         else:
-                            indice_galeria = next((i for i, item in enumerate(opcoes_exercicios, 1)
-                                if str(item.get("numero", "")).strip().upper() == str(numero).strip().upper()), 1)
-                            escrita_aprovada = obter_resolucao_compartilhada(
-                                nome_imagem, numero, "data:image/jpeg;base64," + imagem_b64,
-                                arquivo_base_id, indice_galeria)
-                            resolucao = narrar_texto_aprovado(escrita_aprovada)
+                            escrita_aprovada, resolucao = executar_resolucao_padronizada(
+                                numero, "data:image/jpeg;base64," + imagem_b64, arquivo_base_id
+                            )
                         if not resolucao:
                             resolucao = "Não consegui gerar a resolução deste exercício pela imagem."
 
@@ -4858,13 +4291,7 @@ def websocket_esp32(ws):
                                            + texto_menu_exercicios(opcoes_exercicios, incluir_gabarito=permite_gabarito, atual=indice_opcao))
                         # Todo áudio de exercício já termina com o menu da mesma foto.
                         # Um clique repete; os demais são anunciados na ordem dinâmica.
-                        if eh_objetiva:
-                            audio_gerado = criar_e_enviar_audio_ia(texto_final, menu=True, velocidade=velocidade_audio)
-                        else:
-                            texto_resolucao = abertura_audio + "Resolução. " + resolucao
-                            menu_final = "Agora você pode escolher novamente. " + texto_menu_exercicios(opcoes_exercicios, incluir_gabarito=permite_gabarito, atual=indice_opcao)
-                            audio_gerado = criar_e_enviar_audio_ia(texto_resolucao, menu=True, velocidade=velocidade_audio,
-                                resolucao=True, texto_menu_final=menu_final, velocidade_menu=0.6)
+                        audio_gerado = criar_e_enviar_audio_ia(texto_final, menu=True, velocidade=velocidade_audio)
                         if audio_gerado:
                             with lock:
                                 global indice_audio_atual, id_audio_atual
@@ -4940,7 +4367,7 @@ small{color:#8b949e}img{max-width:100%;max-height:280px;object-fit:contain}audio
 <label>Número ou item a resolver (opcional): <input id="numero" placeholder="Ex.: 1 ou 1a" style="width:150px"></label>
 <p><button id="resolver" type="submit">Resolver e mostrar narração</button></p></form><div id="estado" role="status"></div></section>
 <section id="resultado" style="display:none">
-<div class="painel"><h2>1. Resolução em imagem</h2><small>Frações verticais e cálculos diretos, sem passos triviais repetidos. PNG gerado no servidor.</small><p><a id="baixarImagem" href="#">Abrir imagem em tamanho original</a></p><img id="imagemResolucao" alt="Resolução matemática renderizada" style="display:block;max-height:none;width:100%;height:auto;background:white;border-radius:8px"></div>
+<div class="painel"><h2>1. Resolução em imagem</h2><small>Frações verticais e cálculos diretos, sem passos triviais repetidos. PNG gerado no servidor.</small><p><a id="baixarImagem" href="#" target="_blank">Abrir imagem em tamanho original</a></p><img id="imagemResolucao" alt="Resolução matemática renderizada" style="display:block;max-height:none;width:100%;height:auto;background:white;border-radius:8px"></div>
 <div class="painel"><h2>Resolução em texto (cópia)</h2><pre id="escrita"></pre></div>
 <div class="painel"><h2>Correção do padrão da IA</h2>
 <small>Se a resolução estiver diferente do esperado, cole a versão correta e registre o erro. Os exemplos aprovados serão usados nas próximas questões, inclusive da ESP32.</small>
@@ -4952,15 +4379,6 @@ small{color:#8b949e}img{max-width:100%;max-height:280px;object-fit:contain}audio
 </section></main><script>
 const form=document.getElementById('form'),imagem=document.getElementById('imagem'),preview=document.getElementById('preview');
 let audioUrl=null;
-const visorTreino = document.createElement('dialog');
-visorTreino.style.cssText = 'width:95%;max-width:1200px;max-height:90vh;overflow:auto;background:#161b22;color:white;border:1px solid #484f58;border-radius:12px;';
-const voltarTreino = document.createElement('button'); voltarTreino.textContent = '← VOLTAR';
-const fotoTreino = document.createElement('img'); fotoTreino.style.cssText = 'display:block;width:100%;max-height:none;height:auto;margin-top:12px;background:white;';
-visorTreino.append(voltarTreino,fotoTreino); document.body.appendChild(visorTreino);
-voltarTreino.onclick = () => visorTreino.close();
-function ampliarTreino(url) { if(url && !visorTreino.open) { fotoTreino.src=url; visorTreino.showModal(); visorTreino.scrollTop=0; } }
-document.getElementById('baixarImagem').onclick = e => { e.preventDefault(); ampliarTreino(document.getElementById('imagemResolucao').src); };
-document.getElementById('imagemResolucao').onclick = () => ampliarTreino(document.getElementById('imagemResolucao').src);
 imagem.addEventListener('change',()=>{if(imagem.files[0]){preview.src=URL.createObjectURL(imagem.files[0]);preview.style.display='block'}});
 form.addEventListener('submit',async ev=>{ev.preventDefault();const btn=document.getElementById('resolver');btn.disabled=true;document.getElementById('estado').textContent='Analisando imagem, resolvendo e revisando...';document.getElementById('resultado').style.display='none';
 try{const dados=new FormData();dados.append('imagem',imagem.files[0]);dados.append('numero',document.getElementById('numero').value);
@@ -5003,10 +4421,8 @@ def treinador_resolver():
     if not numero: numero = 'visível na imagem'
     imagem_url = 'data:'+tipo+';base64,'+base64.b64encode(dados).decode('ascii')
     try:
-        escrita = resolver_texto_aprovado(numero, imagem_url, material_base_file_id)
-        linhas_validadas = []
-        imagem_resolucao = _criar_png_resolucao(escrita, f'Exercício {numero}', linhas_validadas=linhas_validadas)
-        narracao = narrar_texto_aprovado('\n'.join(linhas_validadas))
+        escrita, narracao = executar_resolucao_padronizada(numero, imagem_url, material_base_file_id)
+        imagem_resolucao = _criar_png_resolucao(escrita, f'Exercício {numero}')
         return jsonify({'ok':True,'escrita':escrita,'narracao':narracao,'imagem_url':imagem_resolucao})
     except ValueError as erro:
         return jsonify({'erro':str(erro)}), 422
@@ -5041,13 +4457,9 @@ def treinador_audio():
         return jsonify({'erro':'Texto vazio ou muito longo (máximo 18 mil caracteres).'}), 400
     try:
         # Prévia separada: não entra na galeria de áudio nem envia via WebSocket.
-        import tempfile
+        fala=openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,voice=OPENAI_TTS_VOICE,input=texto,response_format='mp3')
         from io import BytesIO
-        with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
-            wav = os.path.join(pasta, "previa.wav")
-            gerar_wav_tts(texto, wav)
-            resultado = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", wav, "-f", "mp3", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=True)
-        return send_file(BytesIO(resultado.stdout),mimetype='audio/mpeg',download_name='previa_treinador.mp3')
+        return send_file(BytesIO(fala.content),mimetype='audio/mpeg',download_name='previa_treinador.mp3')
     except Exception as erro:
         app.logger.exception('Erro no TTS de treinamento')
         return jsonify({'erro':'Falha ao gerar a voz: '+str(erro)}), 502
