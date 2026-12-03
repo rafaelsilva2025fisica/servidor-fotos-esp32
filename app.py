@@ -173,10 +173,14 @@ status_ia = {
     "inicio": time.time()
 }
 
-def atualizar_status_ia(estado, titulo, detalhe):
-    global status_ia
+def atualizar_status_ia(estado, titulo, detalhe, esperado=None, expirar_menu=False):
+    global status_ia, aguardando_resposta_menu
 
     with lock:
+        if esperado is not None and (status_ia.get("estado"), status_ia.get("inicio")) != esperado:
+            return False
+        if expirar_menu:
+            aguardando_resposta_menu = False
         estado_anterior = str(status_ia.get("estado", "AGUARDANDO")).upper().strip()
 
         status_ia = {
@@ -209,6 +213,7 @@ def atualizar_status_ia(estado, titulo, detalhe):
                 )
 
     print(f"STATUS IA [{estado}] {titulo} - {detalhe}", flush=True)
+    return True
 
 def adicionar_log_esp32(nivel, mensagem):
     nivel = (nivel or "INFO").upper().strip()
@@ -258,12 +263,8 @@ def segundos_desde_ultimo_sinal():
 
 
 def esp_esta_online():
-    segundos = segundos_desde_ultimo_sinal()
-
-    if segundos is None:
-        return False
-
-    return segundos < 30
+    with lock:
+        return esp_ws is not None and ultimo_sinal_esp > 0 and time.time() - ultimo_sinal_esp < 30
 
 
 # =========================================================
@@ -284,20 +285,13 @@ def vigiar_estado_esp():
             with lock:
                 estado = str(status_ia.get("estado", "")).upper().strip()
                 inicio = float(status_ia.get("inicio", time.time()))
+                esperando_menu = aguardando_resposta_menu
             limite = (TIMEOUT_ESTADO_ERRO if estado in ESTADOS_ERRO_COM_TIMEOUT
-                      else TIMEOUT_MENU_ESP if estado in ESTADOS_ESP_COM_TIMEOUT and aguardando_resposta_menu
-                       else TIMEOUT_ESTADO_ESP if estado in ESTADOS_ESP_COM_TIMEOUT else None)
+                      else TIMEOUT_MENU_ESP if estado in ESTADOS_ESP_COM_TIMEOUT and esperando_menu
+                      else TIMEOUT_ESTADO_ESP if estado in ESTADOS_ESP_COM_TIMEOUT else None)
             if limite is not None and time.time() - inicio > limite:
-                # Revalida o estado sob o lock para nao encerrar uma operacao nova.
-                with lock:
-                    ainda_antigo = (status_ia.get("estado") == estado and
-                                    float(status_ia.get("inicio", 0)) == inicio)
-                    if ainda_antigo:
-                        # Evita aceitar cliques de um menu expirado.
-                        aguardando_resposta_menu = False
-                if ainda_antigo:
+                if atualizar_status_ia("AGUARDANDO", "⚪ IA AGUARDANDO", "Operacao sem confirmacao ou erro anterior; sistema liberado.", esperado=(estado, inicio), expirar_menu=True):
                     adicionar_log_esp32("AVISO", f"Estado {estado} expirou apos {limite}s; liberando sistema.")
-                    atualizar_status_ia("AGUARDANDO", "⚪ IA AGUARDANDO", "Operacao sem confirmacao ou erro anterior; sistema liberado.")
         except Exception as erro:
             print("ERRO NO VIGILANTE DE ESTADO:", repr(erro), flush=True)
 
@@ -857,8 +851,10 @@ audio {
         </div>
         <script>
         async function atualizarDownloadAudio() {
-            try {
-                const r = await fetch("/api/progresso-download-audio", {cache:"no-store"});
+            if (atualizarDownloadAudio.emCurso) return;
+    atualizarDownloadAudio.emCurso = true;
+    try {
+                const r = await fetch("/api/progresso-download-audio", {cache: "no-store", signal: AbortSignal.timeout(15000)});
                 if (!r.ok) throw new Error("Falha na consulta");
                 const d = await r.json();
                 const estados = {aguardando:"Aguardando download...", baixando:"Baixando áudio...", confirmando:"100% solicitado — aguardando confirmação da ESP32", confirmado:"Áudio recebido — confirmado pela ESP32", interrompido:"Transferência sem avanço ou com falha — aguardando retomada"};
@@ -869,6 +865,7 @@ audio {
                     (d.bytes / 1048576).toFixed(2) + " / " + (d.total / 1048576).toFixed(2) + " MiB | " +
                     (d.velocidade / 1024).toFixed(1) + " KiB/s (estimativa) | " + d.segundos + " s | Retomadas: " + d.retomadas : "Nenhum download monitorado.";
             } catch(e) { document.getElementById("downloadAudioEstado").textContent = "Não foi possível consultar o progresso."; }
+    finally { atualizarDownloadAudio.emCurso = false; }
         }
         atualizarDownloadAudio();
         setInterval(atualizarDownloadAudio, 1000);
@@ -1113,10 +1110,12 @@ function renderizarLogs() {
 }
 
 async function carregarLogs() {
+    if (carregarLogs.emCurso) return;
+    carregarLogs.emCurso = true;
     try {
         const resposta = await fetch(
             "/api/logs?t=" + Date.now(),
-            { cache: "no-store" }
+            { cache: "no-store", signal: AbortSignal.timeout(15000) }
         );
 
         const dados = await resposta.json();
@@ -1132,6 +1131,7 @@ async function carregarLogs() {
         logsLista.innerHTML =
             '<div class="logs-vazio">Erro ao consultar logs.</div>';
     }
+    finally { carregarLogs.emCurso = false; }
 }
 
 filtrosLogs.forEach(function(botao) {
@@ -1406,8 +1406,10 @@ resolucoesModal.onclick = function(e) {
 // ======================================================
 
 async function atualizarStatusIA() {
+    if (atualizarStatusIA.emCurso) return;
+    atualizarStatusIA.emCurso = true;
     try {
-        const resposta = await fetch("/api/status-ia?t=" + Date.now(), { cache: "no-store" });
+        const resposta = await fetch("/api/status-ia?t=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(15000) });
         const dados = await resposta.json();
         document.getElementById("iaStatusTitulo").textContent = dados.titulo || "⚪ IA AGUARDANDO";
         document.getElementById("iaStatusDetalhe").textContent = dados.detalhe || "";
@@ -1419,17 +1421,20 @@ async function atualizarStatusIA() {
         document.getElementById("iaStatusTitulo").textContent = "🔴 STATUS DA IA INDISPONÍVEL";
         document.getElementById("iaStatusDetalhe").textContent = "Não foi possível consultar o estado atual.";
     }
+    finally { atualizarStatusIA.emCurso = false; }
 }
 atualizarStatusIA();
 setInterval(atualizarStatusIA, 1000);
 
 async function atualizarESP() {
 
+    if (atualizarESP.emCurso) return;
+    atualizarESP.emCurso = true;
     try {
 
         const resposta = await fetch(
             "/status?t=" + Date.now(),
-            { cache: "no-store" }
+            { cache: "no-store", signal: AbortSignal.timeout(15000) }
         );
 
         const dados = await resposta.json();
@@ -1459,6 +1464,7 @@ async function atualizarESP() {
             "Erro ao consultar servidor";
 
     }
+    finally { atualizarESP.emCurso = false; }
 }
 
 atualizarESP();
@@ -4432,7 +4438,7 @@ def arquivo_galeria(nome):
 def websocket_esp32(ws):
     global aguardando_resposta_menu, foto_sessao_atual, nome_foto_sessao_atual, quantidade_exercicios_sessao, gabarito_rapido_disponivel, texto_ultimo_gabarito, indice_audio_atual, id_audio_atual
 
-    global esp_ws, reset_pendente
+    global esp_ws, reset_pendente, ultimo_sinal_esp
 
     print(
         "================================",
@@ -4449,11 +4455,17 @@ def websocket_esp32(ws):
         flush=True
     )
 
-    registrar_sinal_esp()
-    adicionar_log_esp32("OK", "ESP32 conectada ao WebSocket do servidor.")
-
     with lock:
+        anterior = esp_ws
         esp_ws = ws
+        ultimo_sinal_esp = time.time()
+    if anterior is not None and anterior is not ws:
+        try:
+            anterior.close()
+        except Exception as erro:
+            print("Falha ao fechar WebSocket anterior:", repr(erro), flush=True)
+        adicionar_log_esp32("INFO", "Conexao anterior substituida pela nova ESP32.")
+    adicionar_log_esp32("OK", "ESP32 conectada ao WebSocket do servidor.")
 
     try:
 
@@ -4470,12 +4482,16 @@ def websocket_esp32(ws):
 
         while True:
 
-            mensagem = ws.receive()
+            mensagem = ws.receive(timeout=60)
 
             if mensagem is None:
+                adicionar_log_esp32("INFO", "WebSocket encerrado ou sem mensagens por 60 s.")
                 break
 
-            registrar_sinal_esp()
+            with lock:
+                if esp_ws is not ws:
+                    break
+                ultimo_sinal_esp = time.time()
 
             print(
                 "ESP32 -> SERVIDOR:",
@@ -4969,23 +4985,18 @@ def websocket_esp32(ws):
         )
 
     finally:
-
         with lock:
-
-            if esp_ws is ws:
+            era_atual = esp_ws is ws
+            if era_atual:
                 esp_ws = None
-
-        print(
-            ">>> WEBSOCKET DA ESP32 ENCERRADO <<<",
-            flush=True
-        )
-        adicionar_log_esp32("AVISO", "WebSocket da ESP32 foi desconectado.")
-        with lock:
-            sem_socket = esp_ws is None
-            estado_desconectado = str(status_ia.get("estado", "")).upper()
-        if sem_socket and estado_desconectado in ESTADOS_ESP_COM_TIMEOUT:
-            atualizar_status_ia("ERRO_AUDIO", "🔴 ESP32 DESCONECTADA", "Conexão perdida durante a entrega do áudio; aguardando recuperação.")
-
+        try:
+            ws.close()
+        except Exception:
+            pass
+        if era_atual:
+            adicionar_log_esp32("AVISO", "WebSocket da ESP32 desconectado. Operacoes pendentes preservadas para recuperacao.")
+        else:
+            print("WebSocket antigo encerrado; nova conexao preservada.", flush=True)
 
 
 # =========================================================
