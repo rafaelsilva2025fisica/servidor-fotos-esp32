@@ -912,9 +912,9 @@ carregarVolumeGeracao();
         <div class="status-card" id="painelVelocidadeIA" style="text-align:left;border:2px solid #58a6ff;background:#161b22;">
             <h2 style="margin-top:0;font-size:18px;">⏩ VELOCIDADE DAS RESOLUÇÕES DA IA</h2>
             <label for="velocidadeGeracao">Velocidade: <strong id="velocidadeGeracaoValor">—</strong></label>
-            <input id="velocidadeGeracao" type="range" min="0.25" max="2" step="0.05" value="0.55" disabled style="width:100%;margin:15px 0;accent-color:#58a6ff;height:26px;">
+            <input id="velocidadeGeracao" type="range" min="0.25" max="2" step="0.05" value="0.45" disabled style="width:100%;margin:15px 0;accent-color:#58a6ff;height:26px;">
             <button id="salvarVelocidade" disabled style="background:#238636;color:white;width:100%;">SALVAR VELOCIDADE</button>
-            <button id="restaurarVelocidade" disabled style="background:#30363d;color:white;width:100%;margin-top:8px;">RESTAURAR PADRÃO (0,55x)</button>
+            <button id="restaurarVelocidade" disabled style="background:#30363d;color:white;width:100%;margin-top:8px;">RESTAURAR PADRÃO (0,45x)</button>
             <div id="velocidadeStatus" class="detalhe" role="status">Carregando configuração...</div>
             <p style="font-size:13px;color:#c9d1d9;margin-bottom:0;">Aplica-se somente às novas narrações de resoluções. Menus e gabaritos mantêm a velocidade original.</p>
         </div>
@@ -923,9 +923,9 @@ carregarVolumeGeracao();
             const slider = document.getElementById("velocidadeGeracao"), valor = document.getElementById("velocidadeGeracaoValor"), salvar = document.getElementById("salvarVelocidade"), restaurar = document.getElementById("restaurarVelocidade"), status = document.getElementById("velocidadeStatus");
             const formato = v => Number(v).toFixed(2).replace(".", ",") + "x";
             function mostrar(d) {
-                slider.value = d.velocidade ?? 0.55;
-                valor.textContent = d.velocidade === null ? formato(0.55) : formato(d.velocidade);
-                status.textContent = d.velocidade === null ? "Velocidade padrão das resoluções: 0,55x." : "Velocidade salva: " + formato(d.velocidade);
+                slider.value = d.velocidade ?? 0.45;
+                valor.textContent = d.velocidade === null ? formato(0.45) : formato(d.velocidade);
+                status.textContent = d.velocidade === null ? "Velocidade padrão das resoluções: 0,45x." : "Velocidade salva: " + formato(d.velocidade);
             }
             function bloquear(v) { slider.disabled = salvar.disabled = restaurar.disabled = v; }
             slider.oninput = () => { valor.textContent = formato(slider.value); status.textContent = "Alteração ainda não salva."; };
@@ -4173,7 +4173,7 @@ def obter_resolucao_compartilhada(nome, numero, imagem_url, arquivo_base_id, ind
 
 
 def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
-    velocidade = velocidade_efetiva(0.55)
+    velocidade = velocidade_efetiva(0.45)
     # Geração exclusiva da galeria; não envia comandos à ESP32.
     import tempfile
     import wave
@@ -4909,7 +4909,7 @@ def websocket_esp32(ws):
                         )
                         tipo_exercicio = (resposta_tipo.output_text or "ESCRITA").strip().upper()
                         eh_objetiva = "OBJETIVA" in tipo_exercicio
-                        velocidade_audio = 1.0 if eh_objetiva else 0.55
+                        velocidade_audio = 1.0 if eh_objetiva else 0.45
                         adicionar_log_esp32(
                             "INFO",
                             f"Exercício {numero}: {'OBJETIVA' if eh_objetiva else 'ESCRITA'}; áudio {velocidade_efetiva(velocidade_audio) if not eh_objetiva else velocidade_audio}x."
