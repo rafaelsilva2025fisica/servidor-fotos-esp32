@@ -3344,7 +3344,7 @@ def dividir_narracao_com_ditado(texto):
             tamanho = base + (j < sobra)
             partes.append((' '.join(palavras[inicio:inicio+tamanho]), 1.0))
             inicio += tamanho
-            partes.append((2, 1.0))  # silencio real, inclusive antes da proxima linha
+            partes.append((4, 1.0))  # silencio real, inclusive antes da proxima linha
     return partes
 
 
