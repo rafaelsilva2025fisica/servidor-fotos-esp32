@@ -1241,6 +1241,50 @@ let fotoResolucoesSelecionada = null;
 let origemGaleriaFotos = false;
 let scrollGaleriaFotos = 0;
 const visualizarResolucaoModal = document.getElementById("visualizarResolucaoModal");
+// Compartilha o arquivo de imagem, nunca o link.
+function botaoCompartilharImagem(item) {
+    const botao = document.createElement("button");
+    botao.type = "button";
+    botao.textContent = "📲 COMPARTILHAR NO WHATSAPP";
+    botao.style.cssText = "display:block;margin:8px;width:calc(100% - 16px);padding:12px;background:#128c7e;color:white;";
+    let arquivo = null;
+    let preparando = false;
+    botao.onclick = async function() {
+        if (!navigator.share || !navigator.canShare) {
+            alert("Este navegador não permite compartilhar arquivos. Use o navegador do celular ou o botão de baixar imagem.");
+            return;
+        }
+        if (preparando) return;
+        if (!arquivo) {
+            preparando = true;
+            botao.disabled = true;
+            botao.textContent = "PREPARANDO FOTO...";
+            try {
+                const r = await fetch(item.url);
+                if (!r.ok) throw new Error("Não foi possível carregar a imagem.");
+                const blob = await r.blob();
+                if (!blob.type.startsWith("image/")) throw new Error("Arquivo não é uma imagem.");
+                arquivo = new File([blob], item.nome, {type: blob.type});
+            } catch(e) { alert(e.message); }
+            finally { preparando = false; botao.disabled = false; botao.textContent = "📲 COMPARTILHAR NO WHATSAPP"; }
+            if (!arquivo) return;
+        }
+        if (!navigator.canShare({files:[arquivo]})) {
+            alert("Este navegador não permite compartilhar esta imagem. Use o botão de baixar.");
+            return;
+        }
+        if (navigator.userActivation && !navigator.userActivation.isActive) {
+            botao.textContent = "📲 FOTO PRONTA — TOQUE PARA COMPARTILHAR";
+            return;
+        }
+        try { await navigator.share({files:[arquivo]}); }
+        catch(e) {
+            if (e.name === "NotAllowedError") botao.textContent = "📲 FOTO PRONTA — TOQUE PARA COMPARTILHAR";
+            else if (e.name !== "AbortError") alert("Não foi possível compartilhar: " + e.message);
+        }
+    };
+    return botao;
+}
 function visualizarResolucao(item, origem = "resolucoes") {
     document.getElementById("tituloVisualizarResolucao").textContent = origem === "fotos" ? "Foto original" : "Resolução";
     document.getElementById("voltarResolucoes").textContent = origem === "fotos" ? "← VOLTAR PARA GALERIA" : "← VOLTAR PARA RESOLUÇÕES";
@@ -1304,6 +1348,7 @@ async function carregarResolucoes() {
             baixar.setAttribute("aria-label", "Baixar " + (indice ? "resolução " + Number(indice[1]) : item.nome));
             baixar.style.cssText = "display:block;margin:8px;padding:12px;text-align:center;background:#238636;color:white;border-radius:8px;font-weight:bold;text-decoration:none;touch-action:manipulation;";
             card.appendChild(baixar);
+            card.appendChild(botaoCompartilharImagem(item));
             const ouvir = document.createElement("button");
             ouvir.type = "button";
             ouvir.style.cssText = "display:block;margin:8px;width:calc(100% - 16px);padding:12px;";
@@ -2118,6 +2163,7 @@ async function carregarGaleria() {
             baixarFoto.setAttribute("download", foto.nome);
             baixarFoto.style.cssText = "display:block;margin:8px;padding:12px;text-align:center;background:#238636;color:white;border-radius:8px;font-weight:bold;text-decoration:none;touch-action:manipulation;";
             card.appendChild(baixarFoto);
+            card.appendChild(botaoCompartilharImagem(foto));
             galeriaGrid.appendChild(card);
         });
 
@@ -3465,7 +3511,7 @@ os.makedirs(PASTA_TREINAMENTO, exist_ok=True)
 ARQUIVO_EXEMPLOS = os.path.join(PASTA_TREINAMENTO, "exemplos_aprovados.json")
 exemplos_lock = threading.RLock()
 
-PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. No bloco Resultado final, escreva somente o valor ou expressão resultante, sem repetir o nome, símbolo ou operação já calculada (integral, gradiente, rotacional, derivada etc.) nem o sinal de igual introdutório. Preserve unidades, constantes de integração, condições, identificação de múltiplas respostas e equações quando indispensáveis ao significado (por exemplo, soluções de equações ou funções implícitas). A regra vale para todas as matérias e exercícios e somente para o bloco final. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título. Retorne somente a resolução.'
+PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. No bloco Resultado final, escreva somente o valor ou expressão resultante, sem repetir o nome, símbolo ou operação já calculada (integral, gradiente, rotacional, derivada etc.) nem o sinal de igual introdutório. Preserve unidades, constantes de integração, condições, identificação de múltiplas respostas e equações quando indispensáveis ao significado (por exemplo, soluções de equações ou funções implícitas). A regra vale para todas as matérias e exercícios e somente para o bloco final. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título.  REGRA PRIORITÁRIA DE JUSTIFICATIVA: quando o enunciado pedir justifique, explique ou por quê, responda diretamente à pergunta com uma explicação textual fundamentada, iniciada por Escrever:. Se um resultado de subitem anterior for conhecido ou puder ser estabelecido com segurança, cite-o sem repetir sua resolução completa. Nunca invente resultados anteriores; se necessário, apresente apenas o cálculo indispensável para fundamentar a resposta. Não substitua a justificativa por uma sequência de contas sem conclusão. As exigências de detalhamento de cálculos e completude geométrica aplicam-se somente aos cálculos realmente necessários ao item solicitado. Para perguntas conceituais, o bloco Resultado final pode conter uma conclusão textual curta, em vez de uma expressão numérica; mantenha o prefixo Escrever: nas linhas explicativas. Esta regra também vale na revisão e prevalece sobre instruções de detalhamento incompatíveis. Retorne somente a resolução.'
 
 EXEMPLO_APROVADO = 'EXEMPLO DE ESTILO INTERMEDIÁRIO (não copie valores):\nPasso Integração em x\n∂φ/∂x = 2xy+z²\nφ = ∫(2xy+z²) dx = x²y+xz²+g(y,z)\nPasso Integração em y\n∂φ/∂y = x²+∂g/∂y = x²+2yz\n∂g/∂y = 2yz\ng(y,z) = ∫2yz dy = y²z+h(z)\nPasso Verificação em z\nφ = x²y+xz²+y²z+h(z)\n∂φ/∂z = 2xz+y²+h′(z) = 2xz+y²\nh′(z) = 0 ⇒ h(z) = C\nEscrever: Como ∇φ = F, o campo é conservativo.\nResultado final\nx²y+xz²+y²z+C'
 
