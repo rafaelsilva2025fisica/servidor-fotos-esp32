@@ -1241,50 +1241,6 @@ let fotoResolucoesSelecionada = null;
 let origemGaleriaFotos = false;
 let scrollGaleriaFotos = 0;
 const visualizarResolucaoModal = document.getElementById("visualizarResolucaoModal");
-// Compartilha o arquivo de imagem, nunca o link.
-function botaoCompartilharImagem(item) {
-    const botao = document.createElement("button");
-    botao.type = "button";
-    botao.textContent = "📲 COMPARTILHAR NO WHATSAPP";
-    botao.style.cssText = "display:block;margin:8px;width:calc(100% - 16px);padding:12px;background:#128c7e;color:white;";
-    let arquivo = null;
-    let preparando = false;
-    botao.onclick = async function() {
-        if (!navigator.share || !navigator.canShare) {
-            alert("Este navegador não permite compartilhar arquivos. Use o navegador do celular ou o botão de baixar imagem.");
-            return;
-        }
-        if (preparando) return;
-        if (!arquivo) {
-            preparando = true;
-            botao.disabled = true;
-            botao.textContent = "PREPARANDO FOTO...";
-            try {
-                const r = await fetch(item.url);
-                if (!r.ok) throw new Error("Não foi possível carregar a imagem.");
-                const blob = await r.blob();
-                if (!blob.type.startsWith("image/")) throw new Error("Arquivo não é uma imagem.");
-                arquivo = new File([blob], item.nome, {type: blob.type});
-            } catch(e) { alert(e.message); }
-            finally { preparando = false; botao.disabled = false; botao.textContent = "📲 COMPARTILHAR NO WHATSAPP"; }
-            if (!arquivo) return;
-        }
-        if (!navigator.canShare({files:[arquivo]})) {
-            alert("Este navegador não permite compartilhar esta imagem. Use o botão de baixar.");
-            return;
-        }
-        if (navigator.userActivation && !navigator.userActivation.isActive) {
-            botao.textContent = "📲 FOTO PRONTA — TOQUE PARA COMPARTILHAR";
-            return;
-        }
-        try { await navigator.share({files:[arquivo]}); }
-        catch(e) {
-            if (e.name === "NotAllowedError") botao.textContent = "📲 FOTO PRONTA — TOQUE PARA COMPARTILHAR";
-            else if (e.name !== "AbortError") alert("Não foi possível compartilhar: " + e.message);
-        }
-    };
-    return botao;
-}
 function visualizarResolucao(item, origem = "resolucoes") {
     document.getElementById("tituloVisualizarResolucao").textContent = origem === "fotos" ? "Foto original" : "Resolução";
     document.getElementById("voltarResolucoes").textContent = origem === "fotos" ? "← VOLTAR PARA GALERIA" : "← VOLTAR PARA RESOLUÇÕES";
@@ -1348,7 +1304,6 @@ async function carregarResolucoes() {
             baixar.setAttribute("aria-label", "Baixar " + (indice ? "resolução " + Number(indice[1]) : item.nome));
             baixar.style.cssText = "display:block;margin:8px;padding:12px;text-align:center;background:#238636;color:white;border-radius:8px;font-weight:bold;text-decoration:none;touch-action:manipulation;";
             card.appendChild(baixar);
-            card.appendChild(botaoCompartilharImagem(item));
             const ouvir = document.createElement("button");
             ouvir.type = "button";
             ouvir.style.cssText = "display:block;margin:8px;width:calc(100% - 16px);padding:12px;";
@@ -2163,7 +2118,6 @@ async function carregarGaleria() {
             baixarFoto.setAttribute("download", foto.nome);
             baixarFoto.style.cssText = "display:block;margin:8px;padding:12px;text-align:center;background:#238636;color:white;border-radius:8px;font-weight:bold;text-decoration:none;touch-action:manipulation;";
             card.appendChild(baixarFoto);
-            card.appendChild(botaoCompartilharImagem(foto));
             galeriaGrid.appendChild(card);
         });
 
@@ -3324,36 +3278,12 @@ def dividir_narracao_com_pausas(texto):
 
 
 
-def dividir_narracao_com_ditado(texto):
-    """Retorna pares (fala ou silencio em segundos, fator de velocidade)."""
-    import re
-    partes = []
-    for i, bloco in enumerate(re.split(r'\[DITADO_INICIO\](.*?)\[DITADO_FIM\]', texto, flags=re.I | re.S)):
-        if i % 2 == 0:
-            partes.extend((parte, 1.0) for parte in dividir_narracao_com_pausas(bloco))
-            continue
-        palavras = bloco.split()
-        if not palavras:
-            continue
-        partes.append((2, 1.0))  # depois do comando Escrever
-        # Blocos equilibrados de 5 a 8 palavras (salvo textos menores).
-        quantidade = (len(palavras) + 7) // 8
-        base, sobra = divmod(len(palavras), quantidade)
-        inicio = 0
-        for j in range(quantidade):
-            tamanho = base + (j < sobra)
-            partes.append((' '.join(palavras[inicio:inicio+tamanho]), 1.0))
-            inicio += tamanho
-            partes.append((4, 1.0))  # silencio real, inclusive antes da proxima linha
-    return partes
-
-
 def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_final=None, velocidade_menu=1.0):
     import tempfile
     import wave
-    partes = [(parte, velocidade, fator) for parte, fator in dividir_narracao_com_ditado(texto)]
+    partes = [(parte, velocidade) for parte in dividir_narracao_com_pausas(texto)]
     if texto_menu_final:
-        partes.extend((parte, velocidade_menu, 1.0) for parte in dividir_texto_tts(texto_menu_final))
+        partes.extend((parte, velocidade_menu) for parte in dividir_texto_tts(texto_menu_final))
     if not partes:
         raise ValueError("Narração vazia")
     filtro = filtro_volume_audio()
@@ -3361,11 +3291,11 @@ def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_fin
         with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
             with wave.open(destino, "wb") as final:
                 final.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-                for indice, (parte, velocidade_trecho, fator) in enumerate(partes, 1):
+                for indice, (parte, velocidade_trecho) in enumerate(partes, 1):
                     if progresso:
                         progresso(indice, len(partes))
-                    if isinstance(parte, (int, float)):
-                        final.writeframes(b"\x00" * (round(16000 * parte)))  # silencio PCM em segundos
+                    if isinstance(parte, int):
+                        final.writeframes(b"\x00" * (16000 * parte))  # silencio PCM em segundos
                         continue
                     mp3 = os.path.join(pasta, "parte.mp3")
                     wav = os.path.join(pasta, "parte.wav")
@@ -3535,7 +3465,7 @@ os.makedirs(PASTA_TREINAMENTO, exist_ok=True)
 ARQUIVO_EXEMPLOS = os.path.join(PASTA_TREINAMENTO, "exemplos_aprovados.json")
 exemplos_lock = threading.RLock()
 
-PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. No bloco Resultado final, escreva somente o valor ou expressão resultante, sem repetir o nome, símbolo ou operação já calculada (integral, gradiente, rotacional, derivada etc.) nem o sinal de igual introdutório. Preserve unidades, constantes de integração, condições, identificação de múltiplas respostas e equações quando indispensáveis ao significado (por exemplo, soluções de equações ou funções implícitas). A regra vale para todas as matérias e exercícios e somente para o bloco final. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título.  REGRA PRIORITÁRIA DE JUSTIFICATIVA: quando o enunciado pedir justifique, explique ou por quê, responda diretamente à pergunta com uma explicação textual fundamentada, iniciada por Escrever:. Se um resultado de subitem anterior for conhecido ou puder ser estabelecido com segurança, cite-o sem repetir sua resolução completa. Nunca invente resultados anteriores; se necessário, apresente apenas o cálculo indispensável para fundamentar a resposta. Não substitua a justificativa por uma sequência de contas sem conclusão. As exigências de detalhamento de cálculos e completude geométrica aplicam-se somente aos cálculos realmente necessários ao item solicitado. Para perguntas conceituais, o bloco Resultado final pode conter uma conclusão textual curta, em vez de uma expressão numérica; mantenha o prefixo Escrever: nas linhas explicativas. Esta regra também vale na revisão e prevalece sobre instruções de detalhamento incompatíveis. Retorne somente a resolução.'
+PADRAO_RESOLUCAO = 'Resolva somente o exercício solicitado, em português brasileiro, como prova discursiva de detalhamento intermediário, objetiva e pronta para copiar no caderno. Mostre a fórmula geral antes de substituir os dados, as transformações matemáticas necessárias e o resultado. Não faça uma resolução telegráfica nem uma aula extensa. Use preferencialmente títulos curtos e cálculos; explique em palavras somente decisões que não estejam claras nas fórmulas. Não descreva verbalmente uma parametrização, substituição ou soma já escrita matematicamente. Agrupe operações aritméticas simples, cancelamentos evidentes e simplificações consecutivas na mesma linha quando legíveis. Em derivadas, mostre a expressão, a regra aplicada quando necessária e o resultado. Em integrais, preserve substituição, simplificação relevante do integrando, primitiva e avaliação dos limites; agrupe a avaliação e a aritmética simples quando possível. Não salte diretamente de uma integral não trivial ao resultado. Se o integrando for zero, conclua imediatamente. Em equações preserve isolamentos relevantes; em Física mantenha unidades e conversões pertinentes. Para função potencial, preserve integração com função arbitrária, comparação das derivadas com as componentes restantes, determinação das funções arbitrárias e conclusão. Para rotacional e divergente, mostre fórmulas e derivadas individuais. Em curvas, preserve todos os trechos, parametrizações, diferenciais, orientação e limites. Identifique os extremos no título de cada trecho, sem repetir em parágrafos. Para cada trecho, mostre substituição, integrando simplificado, primitiva e contribuição com avaliação dos limites. Some as contribuições uma única vez, agrupando cancelamentos e aritmética. Justifique condições de teoremas quando necessárias. Não repita a fórmula geral em cada trecho. Não invente dados nem resolva outros subitens desnecessariamente. Use texto Unicode, sem Markdown ou LaTeX, com uma transformação matemática relevante por linha, agrupando operações simples. Integrais definidas no formato INT{inferior}{superior}; indefinidas com ∫. Use títulos em linhas próprias começando por Passo, sem numeração (o renderizador numera). Toda linha de explicação em linguagem natural ou subtítulo explicativo deve começar exatamente com Escrever: (sem parênteses). Não coloque esse prefixo nos títulos Passo, no título Resultado final nem nas linhas de cálculo. Prefira explicações curtas que caibam em uma linha. Este padrão prevalece sobre exemplos antigos e material de referência quanto ao nível de detalhe. No bloco Resultado final, escreva somente o valor ou expressão resultante, sem repetir o nome, símbolo ou operação já calculada (integral, gradiente, rotacional, derivada etc.) nem o sinal de igual introdutório. Preserve unidades, constantes de integração, condições, identificação de múltiplas respostas e equações quando indispensáveis ao significado (por exemplo, soluções de equações ou funções implícitas). A regra vale para todas as matérias e exercícios e somente para o bloco final. Termine com Resultado final em linha própria e a expressão conclusiva; evite repetir a expressão conclusiva imediatamente antes desse título. Retorne somente a resolução.'
 
 EXEMPLO_APROVADO = 'EXEMPLO DE ESTILO INTERMEDIÁRIO (não copie valores):\nPasso Integração em x\n∂φ/∂x = 2xy+z²\nφ = ∫(2xy+z²) dx = x²y+xz²+g(y,z)\nPasso Integração em y\n∂φ/∂y = x²+∂g/∂y = x²+2yz\n∂g/∂y = 2yz\ng(y,z) = ∫2yz dy = y²z+h(z)\nPasso Verificação em z\nφ = x²y+xz²+y²z+h(z)\n∂φ/∂z = 2xz+y²+h′(z) = 2xz+y²\nh′(z) = 0 ⇒ h(z) = C\nEscrever: Como ∇φ = F, o campo é conservativo.\nResultado final\nx²y+xz²+y²z+C'
 
@@ -3692,7 +3622,7 @@ def narrar_texto_aprovado(escrita):
             'de identificação LINHA 1, LINHA 2 etc. Antes de CADA linha depois da primeira, '
             'diga exatamente Linha de baixo. Inclusive antes de um novo título ou resultado. '
             'Preserve literalmente cada token ANUNCIO_ETAPA_N_FIM recebido (N é o número original), exatamente uma vez e na ordem original. Não escreva Passo nem o número por extenso junto ao token: o código fará isso. Insira [PAUSA_PASSO_NUMERO] imediatamente depois do token e [PAUSA_PASSO_TITULO] depois do título. Fale os títulos Rotacional e Divergente quando aparecerem. Após anunciar o número de cada Passo, insira [PAUSA_PASSO_NUMERO], depois leia o título completo e insira [PAUSA_PASSO_TITULO] antes de continuar com os cálculos. Exemplo: Passo um [PAUSA_PASSO_NUMERO] Calcular o rotacional [PAUSA_PASSO_TITULO]. Se não houver título, insira somente [PAUSA_PASSO_NUMERO]. Não use esses marcadores em outras linhas nem os pronuncie. '
-            'Nas linhas iniciadas por Escrever:, pronuncie Escrever, faça uma pequena pausa e leia integralmente a explicação. Não pronuncie dois pontos nem acrescente parênteses ao marcador. Nessas linhas, Escrever substitui Linha de baixo, inclusive quando não forem a primeira linha. Imediatamente após Escrever insira [DITADO_INICIO], depois leia integralmente a linha explicativa e termine com [DITADO_FIM]. Use exatamente um par por linha Escrever:, nunca em linhas de cálculo ou títulos. Não pronuncie os marcadores. Nas demais linhas mantenha as regras anteriores. '
+            'Nas linhas iniciadas por Escrever:, pronuncie Escrever, faça uma pequena pausa e leia integralmente a explicação. Não pronuncie dois pontos nem acrescente parênteses ao marcador. Nessas linhas, Escrever substitui Linha de baixo, inclusive quando não forem a primeira linha. Nas demais linhas mantenha as regras anteriores. '
             'Em toda expressão matemática, pronuncie literalmente a palavra vírgula para cada vírgula escrita, inclusive em coordenadas, vetores, listas, argumentos de funções, intervalos, números decimais e separação de equações. Nunca substitua uma vírgula matemática por mera pausa. Exemplos: (x,y) vira abre parênteses xis vírgula ípsilon fecha parênteses; 2,5 vira dois vírgula cinco; x=t, y=t² vira xis sinal de igual tê vírgula ípsilon sinal de igual tê ao quadrado. Pronuncie também cada vírgula escrita nas explicações em linguagem natural, inclusive quando separar ideias na mesma linha. Preserve literalmente cada marcador VIRGULA_ORIGINAL recebido; nunca omita esse marcador nem o substitua por pausa. Não fale vírgulas acrescentadas apenas para cadência da narração. '
             'Preserve obrigatoriamente cada marcador VIRGULA_ORIGINAL, PONTO_VIRGULA_ORIGINAL e DOIS_PONTOS_ORIGINAL literalmente, na posição original, sem traduzir, omitir ou duplicar. O código fará a pronúncia desses marcadores. Não confunda os dois pontos do identificador LINHA ou do comando Escrever com a pontuação do conteúdo. Não acrescente marcadores para pontuação de cadência. Exemplo: Para x=0 DOIS_PONTOS_ORIGINAL y=0 PONTO_VIRGULA_ORIGINAL x=2 deve conservar ambos os marcadores. ' 
             'Leia literalmente as descrições de setas já presentes: seta pra direita, seta dupla pra direita, seta pra esquerda, seta dupla pra esquerda, seta pros dois lados e seta dupla pros dois lados. Nunca substitua essas descrições por implica, implica em, equivale ou tende a. Preserve palavras comuns da explicação quando não representarem setas. '
@@ -3736,10 +3666,6 @@ def narrar_texto_aprovado(escrita):
     if not narracao:
         raise ValueError('A IA não produziu o texto para áudio.')
     import re
-    esperados = sum(bool(re.match(r'^Escrever\s*:', linha, re.I)) for linha in linhas_escritas)
-    marcadores = re.findall(r'\[DITADO_(?:INICIO|FIM)\]', narracao, flags=re.I)
-    if [m.upper() for m in marcadores] != ['[DITADO_INICIO]', '[DITADO_FIM]'] * esperados:
-        raise ValueError('Narração não preservou os marcadores de ditado; tente gerar novamente.')
     narracao = restaurar_anuncios_passos(narracao, total_passos)
     narracao = restaurar_pontuacao_narracao(narracao)
     return inserir_pausas_passos(pronunciar_setas(narracao))
@@ -4206,7 +4132,7 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
     texto = preparar_texto_para_tts(narrar_texto_aprovado(escrita))
     if not texto.strip():
         raise ValueError("Narração vazia")
-    partes = dividir_narracao_com_ditado(texto)
+    partes = dividir_narracao_com_pausas(texto)
     audio_id = uuid.uuid4().hex[:12]
     caminho_wav = os.path.join(AUDIO_DIR, audio_id + ".wav")
     filtro = filtro_volume_audio()
@@ -4214,11 +4140,11 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
         with tempfile.TemporaryDirectory(dir=AUDIO_DIR) as pasta:
             with wave.open(caminho_wav, "wb") as final:
                 final.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-                for indice, (parte, fator) in enumerate(partes, 1):
+                for indice, parte in enumerate(partes, 1):
                     with _trava_audio_individual:
                         _estados_audio_individual[imagem_nome] = {"estado": "gerando", "progresso": f"{indice}/{len(partes)}"}
-                    if isinstance(parte, (int, float)):
-                        final.writeframes(b"\x00" * (round(16000 * parte)))  # silencio PCM em segundos
+                    if isinstance(parte, int):
+                        final.writeframes(b"\x00" * (16000 * parte))  # silencio PCM em segundos
                         continue
                     mp3 = os.path.join(pasta, "parte.mp3")
                     wav = os.path.join(pasta, "parte.wav")
