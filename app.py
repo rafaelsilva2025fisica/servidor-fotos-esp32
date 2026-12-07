@@ -3346,7 +3346,7 @@ def gerar_wav_tts(texto, destino, velocidade=1.0, progresso=None, texto_menu_fin
                     mp3 = os.path.join(pasta, "parte.mp3")
                     wav = os.path.join(pasta, "parte.wav")
                     fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
-                        voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade_trecho)
+                        voice=OPENAI_TTS_VOICE, input=parte, instructions="Fale exclusivamente em português brasileiro, com pronúncia e sotaque brasileiros. Nunca fale em espanhol nem misture idiomas. Leia fielmente o texto fornecido, sem acrescentar palavras.", response_format="mp3", speed=velocidade_trecho)
                     fala.stream_to_file(mp3)
                     subprocess.run([FFMPEG, "-y", "-i", mp3, "-vn", "-af", filtro,
                         "-acodec", "pcm_s16le", "-ar", "8000", "-ac", "1", wav],
@@ -3491,6 +3491,7 @@ PROMPT_DITADO_EXERCICIO = (
     "Exemplos: F = efe maiúsculo; f = efe; Fₓ = efe maiúsculo subscrito xis; "
     "Rₓ = érre maiúsculo subscrito xis; x = xis; X = xis maiúsculo; "
     "A = á maiúsculo; a = á. Não anuncie maiúsculo para símbolos ∂ ou ∇. "
+    "Narre exclusivamente em português brasileiro, nunca em espanhol. Em toda integral com subscrito, diga subscrito, leia todo o índice e diga fim do subscrito antes de ler o integrando ou outro limite. Em índices aninhados, encerre cada nível separadamente. Exemplo: integral com índice C deve ser lida como integral, subscrito cê maiúsculo, fim do subscrito, seguida do integrando. "
     "Leia x como xis, y como ípsilon e z como zê. "
     "Para ∇ diga sinal de gradiente. Leia módulos e integrais indicando limites "
     "e delimitadores necessários. Não use Markdown nem LaTeX; entregue somente as palavras "
@@ -3694,6 +3695,7 @@ def narrar_texto_aprovado(escrita):
             'subscrito xis; Rₓ = érre maiúsculo subscrito xis; Rᵧ = érre maiúsculo '
             'subscrito ípsilon; R_z = érre maiúsculo subscrito zê; X = xis maiúsculo; '
             'x = xis. Para ∇ diga sinal de gradiente. '
+            'Narre exclusivamente em português brasileiro, nunca em espanhol. Em toda integral com subscrito, diga subscrito, leia todo o índice e diga fim do subscrito antes de ler o integrando ou outro limite. Em índices aninhados, encerre cada nível separadamente. Exemplo: integral com índice C deve ser lida como integral, subscrito cê maiúsculo, fim do subscrito, seguida do integrando. '
             'Leia integrais definidas como integral de limite inferior até limite superior, preservando ambos; nunca fale INT ou chaves da marcação interna. '
             'No bloco Resultado final, leia somente o resultado escrito, sem acrescentar o nome da operação, a fórmula inicial ou sinal de igual que não esteja escrito. Preserve todas as informações indispensáveis presentes. '
             'Não acrescente explicações, justificativas, contas nem palavras introdutórias. '
@@ -4196,7 +4198,7 @@ def criar_audio_simulacao(escrita, numero, nome, imagem_nome=None):
                     wav = os.path.join(pasta, "parte.wav")
                     try:
                         fala = openai_client.audio.speech.create(model=OPENAI_TTS_MODEL,
-                            voice=OPENAI_TTS_VOICE, input=parte, response_format="mp3", speed=velocidade)
+                            voice=OPENAI_TTS_VOICE, input=parte, instructions="Fale exclusivamente em português brasileiro, com pronúncia e sotaque brasileiros. Nunca fale em espanhol nem misture idiomas. Leia fielmente o texto fornecido, sem acrescentar palavras.", response_format="mp3", speed=velocidade)
                         fala.stream_to_file(mp3)
                     except Exception as erro:
                         raise RuntimeError(f"API de áudio, parte {indice}/{len(partes)}: {type(erro).__name__} (HTTP {getattr(erro, 'status_code', None) or 'indisponível'})") from erro
