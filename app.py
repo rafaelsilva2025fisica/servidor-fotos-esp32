@@ -53,7 +53,7 @@ openai_client = OpenAI(api_key=OPENAI_API_KEY, timeout=90.0, max_retries=1) if O
 lock = threading.RLock()
 
 ARQUIVO_VOLUME = os.environ.get("ARQUIVO_VOLUME_AUDIO", os.path.join(os.path.dirname(os.path.abspath(__file__)), "volume_audio.json"))
-volume_audio = 30
+volume_audio = 20
 try:
     with open(ARQUIVO_VOLUME, encoding="utf-8") as f:
         v = json_volume.load(f)["volume"]
@@ -874,7 +874,7 @@ audio {
         <div class="status-card" id="painelVolumeIA" style="text-align:left;border:2px solid #58a6ff;background:#161b22;">
             <h2 style="margin-top:0;font-size:18px;">🔊 CONTROLE DE VOLUME GERAL</h2>
             <label for="volumeGeracao">Volume: <strong id="volumeGeracaoValor">—</strong></label>
-            <input id="volumeGeracao" type="range" min="0" max="100" step="1" value="30" disabled style="width:100%;margin:15px 0;accent-color:#58a6ff;height:26px;">
+            <input id="volumeGeracao" type="range" min="0" max="100" step="1" value="20" disabled style="width:100%;margin:15px 0;accent-color:#58a6ff;height:26px;">
             <button id="salvarVolumeGeracao" disabled style="background:#238636;color:white;width:100%;">SALVAR VOLUME</button>
             <div id="volumeGeracaoStatus" class="detalhe" role="status">Carregando configuração...</div>
             <p style="font-size:13px;color:#c9d1d9;margin-bottom:0;">Aplica-se a todos os novos áudios gerados: menus, resoluções, gabaritos, treinador e gravações do painel. 0% = mudo; 100% = volume original.</p>
